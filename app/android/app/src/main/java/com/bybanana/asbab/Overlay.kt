@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import com.bybanana.asbab.core.Bubble
 import org.json.JSONArray
@@ -54,7 +55,7 @@ object Overlay {
 
     private fun dp(c: Context, v: Float) = v * c.resources.displayMetrics.density
 
-    /** Called by MainActivity: the moon button hides while Asbab itself is open (it has its own moon). */
+    /** Called by MainActivity when Asbab opens or goes to the background. */
     @JvmStatic
     fun setAppVisible(context: Context, visible: Boolean) {
         appVisible = visible
@@ -66,12 +67,14 @@ object Overlay {
     fun sync(context: Context) = main.post {
         val app = context.applicationContext
         val repo = Repo(app)
-        val want = repo.settings().bubble && Settings.canDrawOverlays(app) && repo.db.get("_bubble:hidden") != "1" && !appVisible
+        // Phase 7.4: one moon everywhere. Inside Asbab the native moon is used whenever drawing over apps is
+        // allowed (the web moon is only a fallback); outside Asbab only when Amin switched it on.
+        val want = Settings.canDrawOverlays(app) && repo.db.get("_bubble:hidden") != "1" && (appVisible || repo.settings().bubble)
         if (want) show(app) else remove()
     }
 
     fun remove() {
-        closeRail()
+        closeRail(immediate = true)
         bubble?.let { v -> try { wm?.removeView(v) } catch (e: Exception) {} }
         bubble = null
     }
@@ -143,17 +146,28 @@ object Overlay {
         Repo(app).db.put("_bubble:pos", JSONObject().put("x", targetX).put("y", lp.y).toString())
     }
 
-    /* ---------- the rail ---------- */
+    /* ---------- the rail (Phase 7.4: shortcuts from settings, slide to read names, Tangkap) ---------- */
 
-    /** Closes in reverse order: last icon first, then the rail folds back and the dimmed background clears. */
-    private fun closeRail() {
-        val r = railRoot ?: return
+    private var railRail: LinearLayout? = null
+    private var label: TextView? = null
+    private val actions = mutableListOf<Triple<View, String, () -> Unit>>() // view, label, action
+    private var longAction: Pair<View, () -> Unit>? = null
+
+    /**
+     * Closes in reverse order: last icon first, then the rail folds back. The moon always comes back,
+     * even if the rail is opened again while it is closing (the cause of the old "stuck icon" bug).
+     */
+    private fun closeRail(immediate: Boolean = false) {
+        val r = railRoot
+        if (r == null) { bubble?.visibility = View.VISIBLE; bubble?.alpha = 1f; return }
         railRoot = null
-        val rail = r.getChildAt(0) as? LinearLayout
-        if (rail != null) {
+        val rail = railRail
+        railRail = null
+        label = null
+        if (rail != null && !immediate) {
             val n = rail.childCount
-            // Reverse order, 16 ms apart, then the glass shrinks back into the moon.
             for (i in 0 until n) rail.getChildAt(i).let { v ->
+                v.animate().cancel()
                 if (v is MoonView) v.animate().rotation(0f).scaleX(1f).scaleY(1f).setDuration(400).start()
                 else v.animate().alpha(0f).scaleX(0.4f).scaleY(0.4f).setStartDelay((n - 1 - i) * 16L).setDuration(220).start()
             }
@@ -169,9 +183,9 @@ object Overlay {
             ValueAnimator.ofInt(bg.alpha, 0).apply { duration = 300; addUpdateListener { bg.alpha = it.animatedValue as Int }; start() }
         }
         main.postDelayed({
-            try { wm?.removeView(r) } catch (e: Exception) {}
-            bubble?.visibility = View.VISIBLE
-        }, 520)
+            try { wm?.removeViewImmediate(r) } catch (e: Exception) {}
+            if (railRoot == null) { bubble?.visibility = View.VISIBLE; bubble?.alpha = 1f }
+        }, if (immediate) 0L else 520L)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -180,25 +194,23 @@ object Overlay {
         val w = wm ?: return
         val lp0 = bubbleLp ?: return
         val repo = Repo(app)
-        val s = repo.settings()
         val dm = app.resources.displayMetrics
         val size = dp(app, 60f).toInt()
         val up = Bubble.opensUp(lp0.y + size / 2f, dm.heightPixels)
-        val items = Bubble.items(try { JSONObject(repo.db.get("settings") ?: "{}").optJSONArray("bubbleItems") } catch (e: Exception) { null })
-        val current = Bubble.current(repo.db.get("_ui:route"))
+        val onLeft = Bubble.snapLeft(lp0.x + size / 2f, dm.widthPixels)
+        val shortcuts = Bubble.shortcuts(try { JSONObject(repo.db.get("settings") ?: "{}").optJSONArray("bubbleItems") } catch (e: Exception) { null })
+        val current = repo.db.get("_ui:route")
 
         val root = FrameLayout(app)
-        // Dimmed background behind the open rail.
         root.background = android.graphics.drawable.ColorDrawable(Color.BLACK).apply { alpha = 0 }
         ValueAnimator.ofInt(0, 64).apply { duration = 350; addUpdateListener { (root.background as android.graphics.drawable.ColorDrawable).alpha = it.animatedValue as Int }; start() }
         root.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_DOWN) closeRail(); true }
+        val tc = themeColours(app)
         val rail = LinearLayout(app).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             val pad = dp(app, 5f).toInt()
             setPadding(0, pad, 0, pad)
-            // Same look as the in-app button: see-through glass in the theme's background colour, thin ring in the accent colour.
-            val tc = themeColours(app)
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(
                 Color.argb(215, Color.red(tc[3]), Color.green(tc[3]), Color.blue(tc[3])),
                 Color.argb(195, Color.red(tc[3]), Color.green(tc[3]), Color.blue(tc[3])),
@@ -207,12 +219,26 @@ object Overlay {
                 setStroke(dp(app, 1.5f).toInt(), Color.argb(200, Color.red(tc[1]), Color.green(tc[1]), Color.blue(tc[1])))
             }
             elevation = dp(app, 14f)
-            isClickable = true
         }
+        actions.clear(); longAction = null
+        val big = dp(app, 44f).toInt()
+        val gap = dp(app, 3f).toInt()
+        fun lp() = LinearLayout.LayoutParams(big, big).apply { topMargin = gap; bottomMargin = gap }
         val views = mutableListOf<View>()
-        val ordered = if (up) items.reversed() else items
-        for (id in ordered) views += itemViews(app, repo, s, id, id == current)
-        for (v in views) rail.addView(v)
+        val moon = MoonView(app, bare = true).apply { layoutParams = lp(); contentDescription = "Tutup" }
+        actions += Triple(moon, "Tutup", { closeRail() })
+        for (sc in shortcuts) {
+            val v = shortcutView(app, sc, Bubble.route(sc)?.let { r -> current != null && (current == r || (sc.id != "chat" && current.startsWith(r))) } == true).apply { layoutParams = lp(); contentDescription = sc.label }
+            actions += Triple(v, sc.label, actionFor(app, sc))
+            if (sc.jenis == "telefon" && sc.id == "tangkap") longAction = v to { closeRail(); Tangkapan.lama(app) }
+            views += v
+        }
+        // Moon at the end the rail grows towards (bottom when opening up, top when opening down).
+        if (up) { views.add(moon) } else { views.add(0, moon) }
+        val ordered = if (up) views else views
+        for (v in ordered) rail.addView(v)
+        railRail = rail
+
         val railW = dp(app, 60f).toInt()
         val left = (lp0.x - (railW - size) / 2).coerceIn(dp(app, 4f).toInt(), dm.widthPixels - railW - dp(app, 4f).toInt())
         val params = FrameLayout.LayoutParams(railW, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -222,16 +248,27 @@ object Overlay {
             else topMargin = lp0.y.coerceAtLeast(dp(app, 8f).toInt())
         }
         root.addView(rail, params)
+        // Name of the shortcut under the finger, shown beside the rail.
+        val tag = TextView(app).apply {
+            setTextColor(Color.WHITE); textSize = 14f; visibility = View.INVISIBLE
+            val p = dp(app, 10f).toInt(); setPadding(p, p / 2, p, p / 2)
+            background = GradientDrawable().apply { cornerRadius = dp(app, 14f); setColor(Color.argb(230, 20, 24, 40)) }
+            elevation = dp(app, 16f)
+        }
+        root.addView(tag, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        label = tag
+        installScrub(app, rail, tag, onLeft, left, railW)
+
         val rootLp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START }
-        try { w.addView(root, rootLp) } catch (e: Exception) { return }
+        try { w.addView(root, rootLp) } catch (e: Exception) { bubble?.visibility = View.VISIBLE; return }
         railRoot = root
         bubble?.visibility = View.INVISIBLE
-        // The glass grows out of the moon (a rounded clip that gets taller with a soft overshoot),
-        // the moon turns -200 degrees and shrinks a little, and the buttons appear 28 ms apart.
+
+        // The glass grows out of the moon with a soft overshoot; the moon turns; icons appear 28 ms apart.
         val radius = dp(app, 32f)
         rail.setTag(R_GROW, 0f)
         rail.outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -248,8 +285,8 @@ object Overlay {
         }
         rail.tag = grow
         rail.post { grow.start() }
-        val n = views.size
-        views.forEachIndexed { i, v ->
+        val n = ordered.size
+        ordered.forEachIndexed { i, v ->
             if (v is MoonView) {
                 v.animate().rotation(-200f).scaleX(0.82f).scaleY(0.82f).setDuration(450).setInterpolator(android.view.animation.PathInterpolator(0.2f, 0.9f, 0.25f, 1.2f)).start()
             } else {
@@ -261,40 +298,114 @@ object Overlay {
         }
     }
 
-    private fun itemViews(app: Context, repo: Repo, s: com.bybanana.asbab.core.Settings, id: String, active: Boolean): List<View> {
-        val big = dp(app, 44f).toInt()
-        val gap = dp(app, 3f).toInt()
-        fun lp(sz: Int) = LinearLayout.LayoutParams(sz, sz).apply { topMargin = gap; bottomMargin = gap }
-        fun icon(name: String, label: String, onTap: () -> Unit) = IconView(app, name, active).apply {
-            layoutParams = lp(big); contentDescription = label
-            setOnClickListener { performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP); onTap() }
+    /**
+     * Press and slide along the rail: the icon under the finger grows, its name shows beside the rail and the
+     * phone ticks softly at each change. Let go on an icon to open it; slide away from the rail to cancel.
+     * A normal tap still works. Holding on Tangkap starts the long capture.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun installScrub(app: Context, rail: LinearLayout, tag: TextView, onLeft: Boolean, railLeft: Int, railW: Int) {
+        var cur: View? = null
+        var cancelled = false
+        val hold = Runnable {
+            val la = longAction ?: return@Runnable
+            if (cur === la.first && !cancelled) { rail.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); cancelled = true; la.second() }
         }
-        return when (id) {
-            "tutup" -> listOf(MoonView(app, bare = true).apply { layoutParams = lp(big); contentDescription = "Tutup"; setOnClickListener { closeRail() } })
-            "suara" -> listOf(icon("mic", "Arahan suara") { closeRail(); start(app, Intent(app, VoiceActivity::class.java)) })
-            "chat" -> listOf(icon("chat", "Chat") { go(app, "#/chat/utama") })
-            "hari" -> listOf(icon("hari", "Hari Ini") { go(app, "#/hari-ini") })
-            "project" -> listOf(icon("project", "Project") { go(app, "#/project") })
-            "catatan" -> listOf(icon("catatan", "Catatan") { go(app, "#/catatan") })
-            "tetapan" -> listOf(icon("tetapan", "Tetapan") { go(app, "#/tetapan") })
-            "pemisah" -> listOf(View(app).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(app, 22f).toInt(), dp(app, 2f).toInt()).apply { topMargin = gap * 2; bottomMargin = gap * 2 }
-                background = GradientDrawable().apply { cornerRadius = dp(app, 1f); setColor(Color.argb(64, 255, 255, 255)) }
-            })
-            "projek" -> recentProjects(repo).map { (pid, name, color, alert) ->
-                DotView(app, color, alert).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(app, 34f).toInt(), dp(app, 34f).toInt())
-                    contentDescription = "Project $name"; setOnClickListener { go(app, "#/project/$pid") }
-                }
+        fun pick(v: View?) {
+            if (v === cur) return
+            cur?.animate()?.scaleX(1f)?.scaleY(1f)?.setDuration(120)?.start()
+            cur = v
+            main.removeCallbacks(hold)
+            if (v == null) { tag.visibility = View.INVISIBLE; return }
+            v.animate().scaleX(1.28f).scaleY(1.28f).setDuration(120).start()
+            rail.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            tag.text = actions.firstOrNull { it.first === v }?.second ?: ""
+            tag.measure(0, 0)
+            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            val gapPx = dp(app, 10f).toInt()
+            tag.x = if (onLeft) (railLeft + railW + gapPx).toFloat() else (railLeft - tag.measuredWidth - gapPx).toFloat()
+            tag.y = loc[1] + v.height / 2f - tag.measuredHeight / 2f - (railRoot?.let { r -> IntArray(2).also { r.getLocationOnScreen(it) }[1] } ?: 0)
+            tag.visibility = View.VISIBLE
+            if (longAction?.first === v) main.postDelayed(hold, 650)
+        }
+        fun childAt(rawX: Float, rawY: Float): View? {
+            for (i in 0 until rail.childCount) {
+                val c = rail.getChildAt(i)
+                val loc = IntArray(2); c.getLocationOnScreen(loc)
+                if (rawY >= loc[1] - dp(app, 3f) && rawY <= loc[1] + c.height + dp(app, 3f)) return c
             }
-            "cincin" -> listOf(RingView(app, repo.usageToday(), AiRouter.config(app).totalCap { AiRouter.hasKey(app, it) }).apply {
-                layoutParams = lp(big); contentDescription = "Otak kedua: ${repo.usageToday()} permintaan hari ini"
-                setOnClickListener { go(app, "#/tetapan/otak") }
-            })
-            "kamera" -> listOf(icon("kamera", "Kamera") { closeRail(); start(app, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) })
-            "lampu" -> listOf(icon("lampu", "Lampu suluh") { toggleTorch(app) })
-            "kunci" -> listOf(icon("kunci", "Kunci skrin") { closeRail(); lock(app) })
-            else -> emptyList()
+            return null
+        }
+        rail.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { cancelled = false; pick(childAt(e.rawX, e.rawY)) }
+                MotionEvent.ACTION_MOVE -> {
+                    val loc = IntArray(2); rail.getLocationOnScreen(loc)
+                    val away = e.rawX < loc[0] - dp(app, 60f) || e.rawX > loc[0] + rail.width + dp(app, 60f)
+                    if (away) { cancelled = true; pick(null) } else if (!cancelled) pick(childAt(e.rawX, e.rawY))
+                }
+                MotionEvent.ACTION_UP -> {
+                    main.removeCallbacks(hold)
+                    val v = cur
+                    pick(null)
+                    if (!cancelled && v != null) actions.firstOrNull { it.first === v }?.third?.invoke()
+                }
+                MotionEvent.ACTION_CANCEL -> { main.removeCallbacks(hold); pick(null) }
+            }
+            true
+        }
+    }
+
+    private fun shortcutView(app: Context, sc: Bubble.Shortcut, active: Boolean): View = when (sc.jenis) {
+        "halaman" -> IconView(app, sc.id, active)
+        "telefon" -> IconView(app, if (sc.id == "suara") "mic" else sc.id, false)
+        "project", "subjek" -> DotView(app, projectColour(sc.label), false)
+        "arahan" -> IconView(app, "cmd", false)
+        "app" -> AppIconView(app, sc.pkg)
+        else -> IconView(app, "chat", false)
+    }
+    private fun projectColour(name: String): Int {
+        val c = intArrayOf(Color.rgb(139, 124, 240), Color.rgb(95, 211, 192), Color.rgb(245, 197, 66), Color.rgb(240, 122, 114), Color.rgb(76, 194, 255))
+        return c[Math.abs(name.hashCode()) % c.size]
+    }
+
+    private fun actionFor(app: Context, sc: Bubble.Shortcut): () -> Unit = {
+        val route = Bubble.route(sc)
+        when {
+            route != null -> go(app, route)
+            sc.jenis == "telefon" -> when (sc.id) {
+                "suara" -> { closeRail(); start(app, Intent(app, VoiceActivity::class.java)) }
+                "tangkap" -> { closeRail(); main.postDelayed({ Tangkapan.sekali(app) }, 450) }
+                "kamera" -> { closeRail(); start(app, Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)) }
+                "lampu" -> toggleTorch(app)
+                "kunci" -> { closeRail(); lock(app) }
+                "rakam" -> go(app, "#/rakam")
+                else -> closeRail()
+            }
+            sc.jenis == "arahan" -> {
+                closeRail()
+                start(app, Intent(app, MainActivity::class.java).putExtra(MainActivity.EXTRA_ROUTE, "#/chat/utama").putExtra(MainActivity.EXTRA_VOICE, sc.teks.ifBlank { sc.label })
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            }
+            sc.jenis == "app" -> {
+                closeRail()
+                val i = app.packageManager.getLaunchIntentForPackage(sc.pkg)
+                if (i != null) start(app, i) else Toast.makeText(app, "${sc.label} tak dijumpai.", Toast.LENGTH_SHORT).show()
+            }
+            else -> closeRail()
+        }
+    }
+
+    /** App icon from the phone for "App lain" shortcuts. */
+    class AppIconView(c: Context, pkg: String) : View(c) {
+        private val icon = try { c.packageManager.getApplicationIcon(pkg) } catch (e: Exception) { null }
+        private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(22, 255, 255, 255) }
+        override fun onDraw(canvas: Canvas) {
+            val s = minOf(width, height)
+            canvas.drawCircle(width / 2f, height / 2f, s / 2f, bg)
+            val pad = (s * 0.2f).toInt()
+            icon?.setBounds(pad, pad, s - pad, s - pad)
+            icon?.draw(canvas)
         }
     }
 
@@ -527,6 +638,15 @@ object Icons {
                 circle(c, 12f, 12f, 3f, p)
                 line(c, p, 12f, 2f, 12f, 5f, 12f, 19f, 12f, 22f, 2f, 12f, 5f, 12f, 19f, 12f, 22f, 12f)
             }
+            "belanja" -> { c.drawRoundRect(RectF(3f, 6f, 21f, 18f), 2f, 2f, p); line(c, p, 3f, 10f, 21f, 10f) }
+            "cari" -> { circle(c, 11f, 11f, 6f, p); line(c, p, 15.5f, 15.5f, 20f, 20f) }
+            "tangkap" -> {
+                poly(c, p, false, 4f, 9f, 4f, 4f, 9f, 4f); poly(c, p, false, 15f, 4f, 20f, 4f, 20f, 9f)
+                poly(c, p, false, 20f, 15f, 20f, 20f, 15f, 20f); poly(c, p, false, 9f, 20f, 4f, 20f, 4f, 15f)
+                line(c, p, 8f, 10f, 16f, 10f, 8f, 14f, 14f, 14f)
+            }
+            "rakam" -> { circle(c, 12f, 12f, 5f, p); circle(c, 12f, 12f, 9f, p) }
+            "cmd" -> { poly(c, p, false, 5f, 8f, 9f, 12f, 5f, 16f); line(c, p, 11f, 16f, 19f, 16f) }
             "kunci" -> {
                 c.drawRoundRect(RectF(5f, 11f, 19f, 21f), 2f, 2f, p)
                 c.drawArc(RectF(8f, 3f, 16f, 11f), 180f, 180f, false, p)

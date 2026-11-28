@@ -504,3 +504,34 @@ describe("main chat reads Asbab (Phase 7.3)", () => {
     expect(data.notes.length).toBeGreaterThan(0);
   });
 });
+
+describe("Tangkap card (Phase 7.4)", () => {
+  const putCard = async (items) => {
+    await api("bootstrap");
+    const msgs = await store.get("msgs:utama", []);
+    msgs.push({ id: "t1", ts: Date.now(), role: "asbab", text: "Aku tangkap skrin", tangkap: { id: "x", app: "WhatsApp", status: "menunggu", ringkas: "Kelas English Jumaat 10:00", items } });
+    await store.put("msgs:utama", msgs);
+  };
+  const item = (title, date, time) => ({ kind: "jadual", title, date, time, petikan: `${title} ${time}` });
+
+  it("Betul saves only the ticked items, once", async () => {
+    await putCard([item("Kelas English", "2026-11-28", "10:00"), item("Futsal", "2026-11-29", "21:00")]);
+    const r = await api("tangkap", { method: "POST", body: { msgId: "t1", aksi: "betul", pilih: [1] } });
+    expect(r.saved.map((n) => n.title)).toEqual(["Futsal"]);
+    expect(r.message.tangkap.status).toBe("disahkan");
+    const again = await api("tangkap", { method: "POST", body: { msgId: "t1", aksi: "betul" } });
+    expect(again.saved).toEqual([]);
+    expect((await api("notes")).notes.filter((n) => n.kind === "jadual")).toHaveLength(1);
+  });
+  it("Salah keeps a correction example and saves nothing", async () => {
+    await putCard([item("Bukan jadual", "2026-11-28", "10:00")]);
+    await api("tangkap", { method: "POST", body: { msgId: "t1", aksi: "salah" } });
+    expect((await store.get("tangkap:pembetulan", [])).length).toBe(1);
+    expect((await api("notes")).notes).toHaveLength(0);
+  });
+  it("nothing found: Betul keeps the essence as a note", async () => {
+    await putCard([]);
+    const r = await api("tangkap", { method: "POST", body: { msgId: "t1", aksi: "betul" } });
+    expect(r.saved[0]).toMatchObject({ kind: "nota", title: "Tangkap: WhatsApp" });
+  });
+});

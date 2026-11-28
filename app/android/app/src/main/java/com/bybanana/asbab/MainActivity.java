@@ -90,6 +90,8 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         keepRoute(intent);
+        // Phase 7.4: the native moon also works inside Asbab; tell the page a route or command is waiting.
+        try { getBridge().triggerWindowJSEvent("asbabRoute"); } catch (Exception ignored) { }
     }
 
     @Override

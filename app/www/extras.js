@@ -157,5 +157,36 @@
     });
   })();
 
-  window.Extras = { dismissable, belanjaPage, openSearch };
+  /* ---------- "Rakam suara" shortcut: a voice note kept on the phone, listed in Catatan ---------- */
+  async function rakamNota() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return A.toast("Telefon ini tak dapat merakam dalam app.");
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return A.toast("Kebenaran mikrofon diperlukan untuk merakam."); }
+    const mime = ["audio/mp4", "audio/ogg;codecs=opus", "audio/webm;codecs=opus"].find((m) => MediaRecorder.isTypeSupported(m)) || "";
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const t0 = Date.now();
+    const timer = h("div", { class: "rakam-masa" }, "00:00");
+    const tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); timer.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }, 500);
+    let saved = false;
+    const stop = () => new Promise((res) => { rec.onstop = res; rec.state !== "inactive" ? rec.stop() : res(); });
+    const s = A.sheet("Rakam suara", { sub: "Disimpan dalam telefon sahaja" }, h("div", { class: "rakam" }, h("span", { class: "titik-rakam" }), timer),
+      h("button", { class: "btn utama", style: { width: "100%" }, onclick: async () => {
+        saved = true;
+        await stop(); clearInterval(tick); stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(chunks, { type: (rec.mimeType || mime || "audio/webm").split(";")[0] });
+        const data = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1] || ""); r.readAsDataURL(blob); });
+        const attachId = Core.uid();
+        await Native.attachPut(attachId, data);
+        const when = new Date().toLocaleString("ms-MY", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+        await A.api("notes", { method: "POST", body: { kind: "nota", title: `Rakaman suara ${when}`, text: `[rakaman ${Math.round((Date.now() - t0) / 1000)} saat]`, date: Core.nowMY().date, attachId, mime: blob.type } });
+        s.close(); A.toast("Rakaman disimpan dalam Catatan"); route();
+      } }, "■ Berhenti dan simpan"));
+    const close0 = s.close;
+    s.close = () => { close0(); if (!saved) { clearInterval(tick); stop().then(() => stream.getTracks().forEach((t) => t.stop())); } };
+    rec.start(1000);
+  }
+
+  window.Extras = { dismissable, belanjaPage, openSearch, rakamNota };
 })();

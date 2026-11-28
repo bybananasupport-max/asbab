@@ -435,6 +435,58 @@ class AsbabPlugin : Plugin() {
         }
     }
 
+    /* ---------- Phase 7.4: one moon, shortcuts, Tangkap ---------- */
+    /** Whether the native moon is shown inside Asbab (so the page hides its own fallback moon). */
+    @PluginMethod
+    fun bubbleNative(call: PluginCall) {
+        call.resolve(JSObject().put("aktif", Settings.canDrawOverlays(context) && db.get("_bubble:hidden") != "1"))
+    }
+
+    /** Apps with a launcher icon, for "App lain" shortcuts (name, package, small icon as PNG base64). */
+    @PluginMethod
+    fun listApps(call: PluginCall) {
+        net.execute {
+            val pm = context.packageManager
+            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val list = JSArray()
+            val seen = HashSet<String>()
+            for (ri in pm.queryIntentActivities(launch, 0).sortedBy { it.loadLabel(pm).toString().lowercase() }) {
+                val pkg = ri.activityInfo.packageName
+                if (pkg == context.packageName || !seen.add(pkg) || com.bybanana.asbab.core.Privacy.screenDenied(pkg)) continue
+                val icon = try {
+                    val d = ri.loadIcon(pm)
+                    val bmp = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888)
+                    d.setBounds(0, 0, 48, 48); d.draw(android.graphics.Canvas(bmp))
+                    val out = java.io.ByteArrayOutputStream(); bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                } catch (e: Exception) { "" }
+                list.put(JSObject().put("pkg", pkg).put("label", ri.loadLabel(pm).toString()).put("icon", icon))
+            }
+            call.resolve(JSObject().put("apps", list))
+        }
+    }
+
+    /** Tangkap from the page (fallback moon): once, or the long capture. */
+    @PluginMethod
+    fun tangkap(call: PluginCall) {
+        activity.runOnUiThread {
+            if (call.getBoolean("lama") == true) Tangkapan.lama(context) else Tangkapan.sekali(context)
+            call.resolve()
+        }
+    }
+
+    /** ✓ Betul from the chat card (the notification button does the same): saves the chosen items. */
+    @PluginMethod
+    fun tangkapSimpan(call: PluginCall) {
+        val id = call.getString("msg") ?: return call.reject("msg diperlukan")
+        val pick = call.getArray("pilih")?.let { a -> (0 until a.length()).map { a.getInt(it) }.toSet() }
+        net.execute {
+            val n = Tangkapan.save(context, id, pick)
+            androidx.core.app.NotificationManagerCompat.from(context).cancel(id.hashCode())
+            call.resolve(JSObject().put("disimpan", n))
+        }
+    }
+
     /* ---------- Phase 7.3: website check for the main chat (read only, from outside like a visitor) ---------- */
     @PluginMethod
     fun siteAudit(call: PluginCall) {

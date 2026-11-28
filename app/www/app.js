@@ -176,7 +176,18 @@ async function start() {
   Native.serviceSync();
   Native.workSync();
   firstRunPermissions();
+  // Phase 7.4: one moon. When the native moon is allowed it is used inside Asbab too, and the page hides its own.
+  const moonCheck = async () => { const b = await Native.bubbleNative().catch(() => ({ aktif: false })); document.body.classList.toggle("bulan-asli", !!b.aktif); };
+  A.moonCheck = moonCheck;
+  moonCheck();
+  // The native moon opened a page or sent a command while Asbab was already open.
+  addEventListener("asbabRoute", async () => {
+    const r = await Native.takeRoute();
+    if (r.route && r.route !== location.hash) location.hash = r.route;
+    if (r.text) setTimeout(() => sendMessage("utama", r.text), 700);
+  });
   Native.onResume(async () => {
+    moonCheck();
     const r = await Native.takeRoute();
     if (r.route && r.route !== location.hash) location.hash = r.route;
     else poll();
@@ -240,6 +251,9 @@ function route() {
   A.room = null;
   if (page === "hari-ini") return Views.today(view);
   if (page === "belanja") return Extras.belanjaPage(view);
+  // Phase 7.4 shortcuts: search over the main chat; quick voice recording into Catatan.
+  if (page === "cari") { setTimeout(() => Extras.openSearch(), 50); return renderChat(view, "utama"); }
+  if (page === "rakam") { setTimeout(() => Extras.rakamNota(), 50); return Views.notes(view, "semua"); }
   // Phase 7.1: project list (Medan Graviti stays as an optional view) and project pages.
   if (page === "project" && id) return ProjectUI.open(view, id, sub, extra);
   if (page === "project") return localStorage.getItem("asbab:paparMedan") === "1" ? Views.orbit(view) : ProjectUI.list(view);
@@ -437,6 +451,7 @@ function msgEl(m, fresh = false) {
     m.note ? h("div", { class: "nota-msg" }, m.note) : null,
     m.blocks ? h("div", { class: "nota-msg" }, `Susunan Kerja: ${m.blocks.map((b) => Projects.BLOCKS[b] || b).join(", ")}`) : null,
     m.intake && window.ProjectUI ? ProjectUI.intakeCard(m) : null,
+    m.tangkap ? tangkapCard(m) : null,
     h("div", { class: "meta" }, ...meta.map((x) => h("span", {}, x)), m.ts ? h("span", {}, new Date(m.ts).toLocaleTimeString("ms-MY", { hour: "2-digit", minute: "2-digit" })) : null));
   const acts = [
     ...(m.links || []).map((l) => h("button", { class: "aksi", onclick: () => { location.hash = l.hash; } }, l.label)),
@@ -458,6 +473,47 @@ function msgEl(m, fresh = false) {
   longPress(el, () => msgMenu(m));
   if (fresh && m.role !== "user" && !document.body.classList.contains("ringan")) setTimeout(() => Scene.fireflies(el, 12), 30);
   return el;
+}
+
+// Phase 7.4 Tangkap card: what was found on the screen, each with its quote; ✓ Betul, ✕ Salah, ✎ Ubah.
+function tangkapCard(m) {
+  const t = m.tangkap;
+  const card = h("div", { class: "kad kad-tangkap" });
+  const send = async (body) => {
+    const r = await api("tangkap", { method: "POST", body: { msgId: m.id, ...body } });
+    Object.assign(m, r.message);
+    card.replaceWith(tangkapCard(m));
+    toast(body.aksi === "salah" ? "Dibuang. Asbab belajar daripada pembetulan ini." : r.saved.length ? `Disimpan (${r.saved.length})` : "Disimpan");
+    buzz(15);
+  };
+  if (t.status !== "menunggu") {
+    card.append(h("span", { class: "kecil" }, t.status === "disahkan" ? "✓ Disimpan" : "✕ Dibuang"));
+    return card;
+  }
+  const items = t.items || [];
+  const ticks = items.map(() => true);
+  const when = (x) => [x.date, x.time].filter(Boolean).join(" ");
+  card.append(...[
+    ...items.map((x, i) => h("label", { class: "item-tangkap" },
+      items.length > 1 ? h("input", { type: "checkbox", checked: true, onchange: (e) => { ticks[i] = e.target.checked; } }) : null,
+      h("span", {}, h("strong", {}, x.title), h("span", { class: "kecil" }, [x.kind, when(x), x.amount ? `RM${Number(x.amount).toFixed(2)}` : ""].filter(Boolean).join(" · ")),
+        x.petikan ? h("q", { class: "petikan" }, x.petikan) : null))),
+    items.length ? null : h("p", { class: "kecil" }, t.ringkas ? `"${t.ringkas.slice(0, 160)}"` : ""),
+    h("div", { class: "baris-aksi" },
+      h("button", { class: "cip kuat", onclick: () => send({ aksi: "betul", pilih: ticks.map((v, i) => (v ? i : -1)).filter((i) => i >= 0) }) }, items.length ? "✓ Betul" : "Simpan sebagai nota"),
+      items.length ? h("button", { class: "cip", onclick: () => send({ aksi: "salah" }) }, "✕ Salah") : null,
+      items.length ? h("button", { class: "cip", onclick: () => {
+        const box = h("div", {});
+        const rows = items.map((x) => ({ ...x }));
+        rows.forEach((x) => box.append(h("div", { class: "kad", style: { marginBottom: "8px" } },
+          h("label", { class: "f" }, "Tajuk", h("input", { value: x.title, oninput: (e) => { x.title = e.target.value; } })),
+          h("div", { class: "row" },
+            h("label", { class: "f" }, "Tarikh", h("input", { type: "date", value: x.date, oninput: (e) => { x.date = e.target.value; } })),
+            h("label", { class: "f" }, "Masa", h("input", { type: "time", value: x.time || "", oninput: (e) => { x.time = e.target.value; } }))))));
+        const s = sheet("Ubah sebelum simpan", { sub: `Daripada ${t.app}` }, box,
+          h("button", { class: "btn utama", style: { width: "100%" }, onclick: () => { s.close(); send({ aksi: "betul", items: rows }); } }, "Simpan"));
+      } }, "✎ Ubah") : null)].filter(Boolean));
+  return card;
 }
 
 // Charts are drawn by the app from the AI's data (Phase 7.3), so they look the same for every provider.
@@ -971,6 +1027,38 @@ A.updateMoonState = updateMoonState;
 
 let moonUp = false;
 // Folds back in reverse order: the last button goes first, then the glass shrinks into the moon.
+// Press and slide along the menu: the icon under the finger grows and its name shows beside it (Phase 7.4).
+// Let go on an icon to open it, slide away to cancel; a tap still works. Hold on Tangkap for the long capture.
+function scrubLabels(list) {
+  let cur = null, tag = null, hold = null, cancelled = false;
+  const pick = (el) => {
+    if (el === cur) return;
+    cur?.classList.remove("disentuh");
+    cur = el;
+    clearTimeout(hold);
+    if (!el) { tag?.remove(); tag = null; return; }
+    el.classList.add("disentuh");
+    buzz(4);
+    if (!tag) { tag = h("div", { class: "label-g" }); document.body.append(tag); }
+    tag.textContent = el.dataset.label || el.getAttribute("aria-label") || "";
+    const r = el.getBoundingClientRect(), left = r.left > innerWidth / 2;
+    tag.style.top = r.top + r.height / 2 + "px";
+    tag.style.left = left ? "" : r.right + 14 + "px";
+    tag.style.right = left ? innerWidth - r.left + 14 + "px" : "";
+    if (el.dataset.lama) hold = setTimeout(() => { cancelled = true; pick(null); closeRail(); Native.tangkap(true).catch((e) => toast(e.message)); }, 650);
+  };
+  const under = (x, y) => [...list.querySelectorAll("button")].find((b) => { const r = b.getBoundingClientRect(); return y >= r.top - 3 && y <= r.bottom + 3; }) || null;
+  list.onpointerdown = (e) => { cancelled = false; list.setPointerCapture?.(e.pointerId); pick(under(e.clientX, e.clientY)); };
+  list.onpointermove = (e) => {
+    if (!cur && !e.buttons) return;
+    const r = list.getBoundingClientRect();
+    if (e.clientX < r.left - 60 || e.clientX > r.right + 60) { cancelled = true; pick(null); } else if (!cancelled) pick(under(e.clientX, e.clientY));
+  };
+  list.onpointerup = (e) => { const el = cur; pick(null); if (!cancelled && el) { e.preventDefault(); el.click(); } cancelled = true; };
+  list.onpointercancel = () => pick(null);
+  list.addEventListener("click", (e) => { if (e.isTrusted && cancelled) e.stopPropagation(); }, true);
+}
+
 function closeRail() {
   if (!rail || !moon) return;
   rail = null;
@@ -989,20 +1077,29 @@ function toggleRail() {
   buzz(10);
   const [, page] = location.hash.replace(/^#/, "").split("/");
   const here = { chat: "chat", "hari-ini": "hari", project: "project", catatan: "catatan", tetapan: "tetapan" }[page] || "chat";
-  const go = (hash) => (e) => { e.stopPropagation(); closeRail(); setTimeout(() => { location.hash = hash; }, 250); };
+  // Phase 7.4: the same shortcuts as the native moon (Tetapan > Pintasan butang bulan).
   const items = [];
-  items.push(h("button", { "aria-label": "Arahan pantas", html: ICON.mic, onclick: (e) => { e.stopPropagation(); closeRail(); setTimeout(quickSheet, 250); } }));
-  items.push(h("button", { "aria-label": "Carian sejagat", html: ICON.cari, onclick: (e) => { e.stopPropagation(); closeRail(); setTimeout(() => Extras.openSearch(), 250); } }));
-  for (const [id, label, href] of NAV.slice(0, 4)) items.push(h("button", { "aria-label": label, class: here === id ? "kini" : "", html: ICON[id], onclick: go(href) }));
-  items.push(h("span", { class: "garis-g" }));
-  const COL = { kod: "#6fc2b0", biasa: "#a99be0" };
-  for (const p of (A.boot.projects || []).filter((x) => !x.archived).slice(-3).reverse())
-    items.push(h("button", { class: "titik", "aria-label": `Project ${p.name}`, onclick: go(`#/project/${p.id}`) }, h("i", { style: { background: COL[p.type] || COL.biasa } }), p.pending || p.status === "down" ? h("b") : null));
-  const used = A.boot.usage?.count || 0, cap = Ai.totalCap(A.boot.settings || {}, A.boot.aiKeys || {}) || 1;
-  const f = Math.min(1, used / cap), C = 2 * Math.PI * 15;
-  items.push(h("button", { class: "cincin-guna", "aria-label": `Otak kedua: ${used} daripada ${cap} hari ini`, onclick: go("#/tetapan/otak"), html: `<svg viewBox="0 0 40 40" style="stroke:none"><circle cx="20" cy="20" r="15" stroke="rgba(255,255,255,.15)" stroke-width="3" fill="none"/><circle cx="20" cy="20" r="15" stroke="var(--aksen)" stroke-width="3" fill="none" stroke-linecap="round" stroke-dasharray="${C * f} ${C}" transform="rotate(-90 20 20)"/><text x="20" y="24" text-anchor="middle" font-size="11" fill="currentColor">${used}</text></svg>` }));
-  items.push(h("button", { class: here === "tetapan" ? "kini" : "", "aria-label": "Tetapan", html: ICON.tetapan, onclick: go("#/tetapan") }));
+  const after = (fn) => (e) => { e?.stopPropagation?.(); closeRail(); setTimeout(fn, 250); };
+  const ICONS = { chat: ICON.chat, hari: ICON.hari, project: ICON.project, catatan: ICON.catatan, tetapan: ICON.tetapan, belanja: ICON.wang, cari: ICON.cari, suara: ICON.mic, kamera: ICON.kamera, lampu: ICON.lampu, kunci: ICON.kunci, rakam: ICON.bunyi, tangkap: ICON.gambar };
+  for (const sc of Shortcuts.normalize(A.boot.settings?.bubbleItems)) {
+    const r = Shortcuts.route(sc);
+    const kini = r && (location.hash === r || (sc.id !== "chat" && r !== "#/chat/utama" && location.hash.startsWith(r)) || (sc.id === "chat" && here === "chat"));
+    let act;
+    if (r) act = after(() => { location.hash = r; });
+    else if (sc.jenis === "telefon") act = {
+      suara: after(quickSheet),
+      tangkap: after(() => Native.tangkap(false).catch((e) => toast(e.message))),
+      rakam: after(() => { location.hash = "#/rakam"; }),
+    }[sc.id] || after(() => toast(`${sc.label} hanya dari butang bulan Android.`));
+    else if (sc.jenis === "arahan") act = after(() => { location.hash = "#/chat/utama"; setTimeout(() => sendMessage("utama", sc.teks || sc.label), 600); });
+    else act = after(() => toast(`${sc.label}: buka dari butang bulan Android.`));
+    const b = h("button", { "aria-label": sc.label, "data-label": sc.label, class: kini ? "kini" : "", html: sc.jenis === "project" || sc.jenis === "subjek" ? "" : ICONS[sc.id] || (sc.jenis === "arahan" ? ICON.send : ICON.chat), onclick: act },
+      sc.jenis === "project" || sc.jenis === "subjek" ? h("span", { class: "huruf" }, sc.label.slice(0, 1).toUpperCase()) : null);
+    if (sc.jenis === "telefon" && sc.id === "tangkap") b.dataset.lama = "1";
+    items.push(b);
+  }
   moonList.replaceChildren(...items);
+  scrubLabels(moonList);
 
   // Height: 60 for the moon + 50 per round button, 8 per divider line.
   const full = GEL + items.reduce((a, el) => a + (el.classList.contains("garis-g") ? 8 : 50), 0) + 2;
