@@ -322,7 +322,8 @@ class AsbabPlugin : Plugin() {
     @PluginMethod
     fun aiStream(call: PluginCall) {
         val id = call.getString("id") ?: ""
-        val role = if (call.getString("role") == "coding") "coding" else "chat"
+        // Phase 7.5: "fikir" = Mod Fikir dalam (the stronger model, longer answers).
+        val role = when (call.getString("role")) { "coding" -> "coding"; "fikir" -> "fikir"; else -> "chat" }
         val system = call.getString("system") ?: ""
         val prompt = call.getString("prompt") ?: return call.reject("prompt diperlukan")
         val maxTokens = call.getInt("maxTokens") ?: if (role == "coding") 16_000 else 1_200
@@ -345,7 +346,7 @@ class AsbabPlugin : Plugin() {
                 call.resolve(JSObject().apply {
                     put("text", a.text); put("provider", a.provider); put("label", a.label); put("model", a.model)
                     put("fallback", a.fallback); put("failures", JSArray().apply { a.failures.forEach { put(it) } })
-                    put("note", a.note)
+                    put("note", a.note); put("tokensIn", a.tokensIn); put("tokensOut", a.tokensOut)
                 })
             } catch (e: AiFailure) {
                 call.reject(e.error.message)
@@ -353,6 +354,32 @@ class AsbabPlugin : Plugin() {
                 call.reject("Otak kedua: ralat tak dijangka [${e.javaClass.simpleName}: ${e.message ?: ""}]")
             }
         }
+    }
+
+    /** Phase 7.5: web search with sources through the provider's own search feature. */
+    @PluginMethod
+    fun aiSearch(call: PluginCall) {
+        val system = call.getString("system") ?: ""
+        val prompt = call.getString("prompt") ?: return call.reject("prompt diperlukan")
+        val prefer = call.getString("prefer")?.takeIf { it != "auto" }
+        net.execute {
+            try {
+                val a = AiRouter.search(context, prefer, system, prompt, call.getInt("maxTokens") ?: 1500)
+                call.resolve(JSObject().apply {
+                    put("text", a.text); put("provider", a.provider); put("label", a.label); put("fallback", a.fallback)
+                    put("tokensIn", a.tokensIn); put("tokensOut", a.tokensOut)
+                    put("sources", JSArray().apply { a.sources.forEach { (t, u) -> put(JSObject().put("title", t).put("url", u)) } })
+                })
+            } catch (e: AiFailure) { call.reject(e.error.message) } catch (e: Throwable) { call.reject("Carian web: ralat tak dijangka [${e.javaClass.simpleName}]") }
+        }
+    }
+
+    /** Phase 7.5: tokens per provider per day, for the usage and cost page. */
+    @PluginMethod
+    fun tokenUsage(call: PluginCall) {
+        val out = JSObject()
+        for (k in db.keys("token:")) out.put(k.removePrefix("token:"), JSObject(db.get(k) ?: "{}"))
+        call.resolve(JSObject().put("hari", out))
     }
 
     /** Answers whose "Berhenti" button was pressed; the stream stops at its next line. */

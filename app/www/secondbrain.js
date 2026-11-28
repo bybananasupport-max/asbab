@@ -19,6 +19,15 @@
 <<NOTA>>[{"kind":"jadual|nota|belanja|makan|idea","title":"ringkas","date":"YYYY-MM-DD","time":"HH:MM","amount":0}]
 Isi "time" dan "amount" hanya bila relevan. Jangan tambah baris itu kalau tiada apa yang baharu untuk disimpan, dan jangan sebut baris itu kepada Amin.`;
 
+  // Phase 7.5: the same answer format and templates for every provider, so Asbab sounds the same whoever answers.
+  const FORMAT = `Format jawapan: ayat pertama terus menjawab. Kemudian huraian ringkas jika perlu. Guna senarai bernombor untuk langkah, dan poin (-) untuk senarai biasa. Tebalkan (**) hanya perkara paling penting. Tiada tajuk besar untuk jawapan pendek.`;
+  const TEMPLATES = [
+    [/\b(audit|semak (website|kod|sistem))\b/i, `Templat audit: 1) Ringkasan (2 ayat). 2) Penemuan, setiap satu dengan tahap (tinggi/sederhana/rendah) dan bukti. 3) Cadangan pembaikan bernombor ikut keutamaan. 4) Apa yang tak dapat disemak.`],
+    [/\b(analisis|analisa|banding|bandingkan|trend)\b/i, `Templat analisis: 1) Jawapan utama. 2) Data yang digunakan. 3) Pemerhatian (fakta) dan tafsiran (pendapat) dipisahkan. 4) Had analisis. Sertakan graf <<GRAF>> jika ada nombor untuk dibandingkan.`],
+    [/\b(laporan|report|ringkasan mingguan|rumusan)\b/i, `Templat laporan: Tajuk, Ringkasan, Perkara utama (poin), Nombor penting, Tindakan seterusnya.`],
+  ];
+  const templateFor = (text) => (TEMPLATES.find(([re]) => re.test(text)) || [])[1] || "";
+
   // ctx: { settings, now: {date, hh, mm, hari}, prayer, notes, history, project }
   function buildContext(text, ctx) {
     const s = ctx.settings;
@@ -47,7 +56,8 @@ Kau ialah Asbab. Amin hanya bercakap dengan Asbab; jangan sebut Claude atau mode
 ${UNTRUSTED}
 
 ${MEMORY}
-Jawab ringkas, sesuai dibaca di telefon.`;
+Jawab ringkas, sesuai dibaca di telefon.
+${FORMAT}${templateFor(text) ? `\n${templateFor(text)}` : ""}`;
 
     const prompt = `${relevant.length ? `Catatan Asbab yang berkaitan:\n${relevant.map((n) => `- [${n.kind}] ${n.date}${n.time ? " " + n.time : ""} ${n.title}${n.amount ? " " + rm(n.amount) : ""}${n.text && n.text !== n.title ? ": " + String(n.text).slice(0, 300) : ""}`).join("\n")}\n\n` : ""}${history.length ? `Perbualan terkini:\n${history.map((m) => `${m.role === "user" ? "Amin" : "Asbab"}: ${m.text}`).join("\n")}\n\n` : ""}Mesej baharu Amin: ${text}`;
 
@@ -89,5 +99,5 @@ Jawab ringkas, sesuai dibaca di telefon.`;
     return { reply, notes };
   }
 
-  return { buildContext, parseAnswer, cleanNotes, UNTRUSTED };
+  return { buildContext, parseAnswer, cleanNotes, UNTRUSTED, FORMAT, templateFor };
 });

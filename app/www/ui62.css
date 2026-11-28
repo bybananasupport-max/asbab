@@ -614,6 +614,16 @@ body.bulan-asli .gel, body.bulan-asli .gelap-g { display: none !important; }
 .hantu-seret { position: fixed; z-index: 90; pointer-events: none; box-shadow: 0 14px 40px rgba(0,0,0,.45); border-radius: 14px; transform: scale(1.03); }
 .hantu-seret.buang { opacity: .5; outline: 2px solid var(--bahaya); }
 .kumpulan > .kecil { margin-left: 4px; }
+
+/* ================= Phase 7.5: deep mode, web search, feedback, cost ================= */
+.mod-chip.hidup { background: var(--teks) !important; color: var(--bg) !important; border-color: var(--teks) !important; }
+.mod-chip.cadang { border-color: var(--aksen) !important; color: var(--aksen) !important; animation: denyut 1.4s ease-in-out infinite; }
+.sumber { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: .8rem; }
+.sumber a { color: var(--aksen); text-decoration: none; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--garis); background: var(--kad); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.maklum-balas { display: flex; gap: 6px; margin-top: 6px; }
+.maklum-balas button { min-height: 0; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--garis); background: none; color: var(--pudar); font: inherit; font-size: .75rem; opacity: .75; }
+.maklum-balas button.pilih { border-color: var(--aksen); color: var(--aksen); opacity: 1; }
+.kanan.amaran { color: var(--bahaya); }
 /* Phase 7.2: roles on the request card, reviewer verdict */
 .peranan-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; margin: 8px 0 2px; }
 .peranan-list > div { display: grid; gap: 1px; padding: 6px 8px; border-radius: 10px; background: var(--kad); border: 1px solid var(--garis); min-width: 0; }

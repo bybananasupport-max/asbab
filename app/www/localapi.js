@@ -378,6 +378,10 @@
         if (body.stopped) extra.stopped = true;
         if (blocks) extra.blocks = blocks;
         // Phase 7.3: tool steps shown under the answer, charts drawn by the app, "send to project".
+        // Phase 7.5: web sources, tokens used, and whether Mod Fikir dalam answered.
+        if (Array.isArray(body.sources) && body.sources.length) extra.sources = body.sources.slice(0, 8).map((x) => ({ title: String(x.title || x.url || "").slice(0, 120), url: /^https?:\/\//.test(x.url || "") ? String(x.url).slice(0, 500) : "" })).filter((x) => x.url);
+        if (Number(body.tokensIn) || Number(body.tokensOut)) extra.tokens = { i: Math.max(0, Number(body.tokensIn) || 0), o: Math.max(0, Number(body.tokensOut) || 0) };
+        if (body.fikir) extra.fikir = true;
         if (Array.isArray(body.steps) && body.steps.length) extra.steps = body.steps.slice(0, Tools.MAX_STEPS).map((x) => ({ label: String(x.label || "").slice(0, 120), ringkas: String(x.ringkas || "").slice(0, 200) }));
         if (intake) extra.intake = { ...intake, status: "menunggu" };
         if (ch.charts.length) extra.charts = ch.charts;
@@ -533,6 +537,23 @@
           return { hasil: { nama: s.name, zon: s.zone, modBilalMinit: s.bilalLead, taklimat: s.briefTime, checkin: s.checkinTime, waktuSenyap: `${s.quietFrom}-${s.quietTo}`, otakKedua: s.aiEnabled, mintaIzinDulu: s.askBeforeAI, penyediaAdaKey: Ai.IDS.filter((id) => k[id]), github: !!k.github, backup: !!s.backupRepo, hadBelanja: s.belanjaHad, aksesTelefon: Object.keys(s.access || {}).filter((x) => s.access[x]) }, ringkas: "tetapan semasa" };
         }
       }
+      // Phase 7.5: 👍 / 👎 and "Betulkan jawapan", kept as Amin's own training data (his own conversations only).
+      if (a === "maklum-balas" && method === "POST") {
+        const roomId = body.roomId || MAIN_ROOM;
+        const list = await messages(roomId);
+        const i = list.findIndex((x) => x.id === body.msgId);
+        const m = list[i];
+        if (!m || m.role !== "asbab" || !m.ai || m.proactive || m.tangkap) throw new ApiError("Maklum balas hanya untuk jawapan otak kedua dalam perbualan kau sendiri.");
+        const q = list.slice(0, i).reverse().find((x) => x.role === "user");
+        m.nilai = body.nilai === 1 ? 1 : body.nilai === -1 ? -1 : m.nilai || 0;
+        if (typeof body.betul === "string" && body.betul.trim()) m.dibetulkan = body.betul.trim().slice(0, 4000);
+        await put(`msgs:${roomId}`, list);
+        const data = (await get("latihan", [])).filter((x) => x.msgId !== m.id);
+        data.push({ ts: Date.now(), msgId: m.id, provider: m.provider || "", soalan: q ? q.text : "", jawapan: m.text, nilai: m.nilai, betul: m.dibetulkan || "" });
+        await put("latihan", data.slice(-1000));
+        return { message: m, jumlah: data.length };
+      }
+
       // Phase 7.4 Tangkap card: ✓ Betul (all or chosen items, maybe edited), ✕ Salah (kept as a correction example).
       if (a === "tangkap" && method === "POST") {
         const list = await messages(MAIN_ROOM);

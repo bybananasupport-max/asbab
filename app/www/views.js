@@ -994,7 +994,7 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
 
       sambungan: () => sambunganPage(),
 
-      otak: () => h("div", { class: "stack" }, rolesPanel(s, save), formOf([
+      otak: () => h("div", { class: "stack" }, usagePanel(), rolesPanel(s, save), examPanel(), formOf([
         sw("aiEnabled", "Guna otak kedua", s.aiEnabled, "Bila dimatikan, Asbab hanya jawab dari catatan sendiri (mod tanpa AI)."),
         sw("askBeforeAI", "Minta izin sebelum guna otak kedua", s.askBeforeAI),
         h("p", { class: "muted" }, "Penyedia (Gemini, Claude, OpenAI), model, had harian setiap penyedia, peranan Chat/Coding dan susunan sandaran diatur dalam Tetapan > Sambungan dan API."),
@@ -1049,6 +1049,76 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
       },
     };
     page.append(await P[cat]());
+  }
+
+  /* ---------- Phase 7.5: usage and cost, Peperiksaan Asbab ---------- */
+  function usagePanel() {
+    const box = h("div", { class: "panel stack" }, h("h3", {}, "Penggunaan dan kos"), h("p", { class: "kecil" }, "Memuatkan…"));
+    let period = "hari";
+    const paint = async () => {
+      const days = await Native.tokenUsage();
+      const cfg = Ai.config(A.boot.settings);
+      const today = Core.nowMY().date;
+      const t = Cost.totals(days, today, period, cfg.providers);
+      const month = Cost.totals(days, today, "bulan", cfg.providers);
+      box.replaceChildren(h("h3", {}, "Penggunaan dan kos"),
+        h("div", { class: "seksyen-pilih" }, ...[["hari", "Hari ini"], ["minggu", "7 hari"], ["bulan", "Bulan ini"]].map(([id, l]) => h("button", { class: period === id ? "dipilih" : "", onclick: () => { period = id; paint(); } }, l))),
+        h("div", { class: "senarai" }, ...Ai.PROVIDERS.filter((p) => cfg.providers[p.id].on || t[p.id]).map((p) => {
+          const x = t[p.id] || { i: 0, o: 0, n: 0, rm: 0 };
+          const lim = cfg.providers[p.id].hadBulananRM;
+          const spent = (month[p.id] || { rm: 0 }).rm;
+          const lvl = Cost.level(spent, lim);
+          const priced = cfg.providers[p.id].hargaMasuk || cfg.providers[p.id].hargaKeluar;
+          return h("div", { class: "baris" },
+            h("span", { class: "teks" }, h("strong", {}, p.label),
+              h("span", { class: "kecil-baris" }, `${x.n} permintaan · ${Cost.fmtTok(x.i)} masuk · ${Cost.fmtTok(x.o)} keluar`),
+              lim ? h("span", { class: "bar-kategori", style: { "--lebar": `${Math.min(100, Math.round((spent / lim) * 100))}%` } }) : null),
+            h("span", { class: `kanan${lvl >= 80 ? " amaran" : ""}` }, priced ? Cost.fmtRM(x.rm) : "harga belum ditetapkan"));
+        })),
+        h("p", { class: "kecil" }, "Token dikira daripada jawapan setiap penyedia. Kos ialah anggaran ikut harga yang kau masukkan dalam Sambungan dan API; bil sebenar ada dalam dashboard rasmi."));
+    };
+    paint();
+    return box;
+  }
+
+  function examPanel() {
+    const box = h("div", { class: "panel stack" });
+    const keys = A.boot.aiKeys || {};
+    const active = Ai.active(A.boot.settings, keys);
+    let pick = active[0] || "";
+    const out = h("div", {});
+    const run = async (e) => {
+      if (!pick) return;
+      e.target.disabled = true;
+      const res = [];
+      out.replaceChildren();
+      for (const q of Exam.QUESTIONS) {
+        const row = h("div", { class: "baris" }, h("span", { class: "teks" }, h("strong", {}, q.tajuk), h("span", { class: "kecil-baris" }, "Menjawab…")));
+        out.append(row);
+        let ans = "";
+        try { ans = (await A.thinkFull({ system: `${A.boot.settings.personality}
+
+${SecondBrain.FORMAT}`, prompt: q.soalan, prefer: pick, maxTokens: 500 })).text; } catch (err) { ans = ""; }
+        const r = Exam.check(q, ans);
+        res.push(r);
+        row.replaceChildren(h("span", { class: `st ${r.lulus ? "ok" : "gagal"}` }, r.lulus ? "✓" : "✗"),
+          h("span", { class: "teks" }, h("strong", {}, q.tajuk), h("span", { class: "kecil-baris" }, r.lulus ? ans.replace(/\s+/g, " ").slice(0, 90) : r.sebab.join("; "))));
+      }
+      const sc = Exam.score(res);
+      out.prepend(h("p", {}, h("strong", {}, `${Ai.byId(pick).label}: ${sc.lulus} / ${sc.jumlah} lulus`)));
+      const hist = JSON.parse(localStorage.getItem("asbab:peperiksaan") || "[]");
+      hist.unshift({ ts: Date.now(), penyedia: pick, model: Ai.config(A.boot.settings).providers[pick].chatModel, ...sc });
+      localStorage.setItem("asbab:peperiksaan", JSON.stringify(hist.slice(0, 20)));
+      e.target.disabled = false;
+    };
+    const hist = JSON.parse(localStorage.getItem("asbab:peperiksaan") || "[]");
+    box.append(h("h3", {}, "Peperiksaan Asbab"),
+      h("p", { class: "kecil" }, `${Exam.QUESTIONS.length} soalan tetap (bahasa, kejujuran, fakta, kira, keselamatan, arahan dalam data, format) untuk menguji penyedia atau model baharu dengan cara yang sama.`),
+      active.length ? h("div", { class: "seksyen-pilih" }, ...active.map((id) => h("button", { class: id === pick ? "dipilih" : "", onclick: (e) => { pick = id; e.target.parentElement.querySelectorAll("button").forEach((b) => b.classList.toggle("dipilih", b === e.target)); } }, Ai.byId(id).label))) : h("p", { class: "kecil" }, "Tiada penyedia aktif."),
+      active.length ? h("button", { class: "btn utama", onclick: run }, "Mula peperiksaan") : null,
+      out,
+      hist.length ? h("details", {}, h("summary", { class: "kecil" }, "Keputusan lepas"), ...hist.map((x) => h("div", { class: "kecil" }, `${new Date(x.ts).toLocaleDateString("ms-MY")} · ${Ai.byId(x.penyedia)?.label || x.penyedia} (${x.model || "?"}): ${x.lulus}/${x.jumlah}`))) : null);
+    return box;
   }
 
   /* ---------- Butang bulan dan pintasan (Phase 7.4; replaces the missing butangPage) ---------- */
@@ -1373,8 +1443,18 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
             if (!confirm(`Padam key ${p.label} daripada telefon ini?`)) return;
             await Native.secretSet(p.id, ""); A.boot = await A.api("bootstrap"); paint();
           } }, "Padam key") : null),
+        // Phase 7.5: address of an OpenAI-compatible service.
+        p.compat ? h("label", { class: "f" }, "Alamat API (contoh https://openrouter.ai/api/v1)",
+          h("input", { type: "url", value: c.baseUrl || "", placeholder: "https://…/v1", onchange: async (e) => { c.baseUrl = e.target.value.trim(); await persist(); } })) : null,
         h("label", { class: "f" }, "Model untuk Chat", chatSel),
-        h("label", { class: "f" }, "Model untuk Coding (project kod)", codeSel),
+        h("label", { class: "f" }, "Model untuk Coding dan Mod Fikir dalam", codeSel),
+        // Phase 7.5: Amin's prices and monthly limit (RM); the limit moves Asbab to the next provider.
+        h("div", { class: "row" },
+          h("label", { class: "f" }, "Harga masuk (RM / 1j token)", h("input", { type: "number", min: 0, step: "0.01", value: c.hargaMasuk || "", onchange: async (e) => { c.hargaMasuk = Math.max(0, Number(e.target.value) || 0); await persist(); } })),
+          h("label", { class: "f" }, "Harga keluar (RM / 1j token)", h("input", { type: "number", min: 0, step: "0.01", value: c.hargaKeluar || "", onchange: async (e) => { c.hargaKeluar = Math.max(0, Number(e.target.value) || 0); await persist(); } }))),
+        h("label", { class: "f" }, "Had bulanan (RM, 0 = tiada). Amaran pada 50%, 80% dan 100%; bila capai had, Asbab guna penyedia seterusnya atau otak sendiri.",
+          h("input", { type: "number", min: 0, step: "0.5", value: c.hadBulananRM || "", onchange: async (e) => { c.hadBulananRM = Math.max(0, Number(e.target.value) || 0); await persist(); } })),
+        Ai.DASHBOARD[p.id] ? h("button", { class: "btn kecil", onclick: () => Native.openUrl(Ai.DASHBOARD[p.id]) }, `Dashboard rasmi ${p.label}`) : null,
         h("label", { class: "f" }, `Had sehari untuk ${p.label} (hari ini: ${(usage.by || {})[p.id] || 0})`,
           h("input", { type: "number", min: 0, value: c.cap, onchange: async (e) => { c.cap = Math.max(0, Number(e.target.value) || 0); await persist(); } })),
         h("label", { class: "toggle" }, h("span", {}, "Hantar notifikasi peribadi kepada AI",
