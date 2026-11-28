@@ -23,6 +23,10 @@ on:
         description: "Patah balik: tag versi lama untuk dibina semula (contoh v0.1.19). Kosongkan untuk binaan biasa."
         required: false
         default: ""
+      pr:
+        description: "Tukang Asbab: nombor pull request untuk APK ujian (diisi oleh tukang.yml)."
+        required: false
+        default: ""
 
 concurrency:
   group: android-${{ github.ref }}
@@ -111,11 +115,13 @@ jobs:
           retention-days: 30
 
       - name: Publish test APK (Asbab upgrade branches only)
-        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'asbab/')
+        # Pull requests opened by the tukang workflow do not start this workflow by themselves, so tukang.yml
+        # starts it with the "pr" input instead.
+        if: (github.event_name == 'pull_request' && startsWith(github.head_ref, 'asbab/')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.pr != '' && startsWith(github.ref_name, 'asbab/'))
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           gh release create "v$ASBAB_VERSION_NAME-ujian" "$RUNNER_TEMP"/asbab-*.apk \
             --repo "$GITHUB_REPOSITORY" \

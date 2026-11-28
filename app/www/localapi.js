@@ -616,7 +616,9 @@
           const spec = Upgrade.parseSpec(body.specRaw, body.text);
           const r = {
             id: uid(), projectId: b, text: String(body.text || "").slice(0, 4000), ...spec,
-            agent: p.agent === "gemini" ? "gemini" : "asbab", stage: "spesifikasi", createdAt: Date.now(),
+            // Tukang: the Gemini mini agent in GitHub Actions unless Amin chose the in-app AI (Tetapan > Otak kedua).
+            agent: p.special ? Upgrade.tukangOf(s) : p.agent === "gemini" ? "gemini" : "asbab", stage: "spesifikasi", createdAt: Date.now(),
+            peranan: { perancang: { oleh: String(body.oleh || ""), i: Math.max(0, Number(body.i) || 0), o: Math.max(0, Number(body.o) || 0) } },
             tokens: Upgrade.estTokens(body.text, body.specRaw), screenshot: body.screenshot ? String(body.screenshot).slice(0, 60) : null, log: body.log ? String(body.log).slice(0, 8000) : null,
           };
           reqs.unshift(r);
@@ -634,15 +636,16 @@
         const startWork = async (x) => {
           x.stage = "bekerja"; x.startedAt = Date.now(); x.branch = Upgrade.branchName(x.id);
           if (x.agent === "gemini") {
-            const mention = String(s.tukang?.geminiMention || "").trim();
-            const iss = await git.issue(repo(), `Asbab: ${x.title}`, Upgrade.issueBody(x, mention));
+            // The label starts the Tukang Asbab workflow (.github/workflows/tukang.yml); only the owner's token can.
+            const iss = await git.issue(repo(), `Asbab: ${x.title}`, Upgrade.issueBody(x, ""), ["asbab-tukang"]);
             x.issue = { number: iss.number, url: iss.html_url };
-            x.waitingAgent = !mention;
           }
         };
         if (method === "PATCH" && !d) {
           if (Array.isArray(body.checklist)) r.checklist = r.checklist.map((it, i) => ({ ...it, done: !!(body.checklist[i] && body.checklist[i].done) }));
           if ("tested" in body) r.tested = !!body.tested;
+          // Medium risk only: Amin read the reviewer's issues and approves anyway.
+          if ("abaikanSemakan" in body) r.abaikanSemakan = r.risk === "sederhana" && !!body.abaikanSemakan;
           await save();
           return { request: r };
         }
@@ -694,6 +697,13 @@
             const pr = await git.pullFor(rp, r.branch).catch(() => null);
             if (pr) { r.pr = { number: pr.number, url: pr.html_url }; if (r.stage === "bekerja") r.stage = "dibina"; r.workedAt = r.workedAt || Date.now(); }
           }
+          // The builder's cost, from the hidden line the Tukang workflow writes in the PR body.
+          if (r.pr && !r.kosTukang) {
+            const pr = await git.pull(rp, r.pr.number).catch(() => null);
+            const m = pr && String(pr.body || "").match(/<!-- asbab-kos (\{[^}]*\}) -->/);
+            if (m) { try { r.kosTukang = JSON.parse(m[1]); } catch { /* ignore */ } }
+          }
+          if (r.issue && !r.pr && /tukang-gagal/.test(JSON.stringify(await git.request("GET", `/repos/${rp}/issues/${r.issue.number}`).catch(() => ({})))) ) r.stage = "gagal";
           if (r.pr && ["dibina", "gagal", "bekerja"].includes(r.stage)) {
             const run = (await git.runs(rp, `&branch=${encodeURIComponent(r.branch)}`))[0];
             if (run) {
@@ -727,12 +737,11 @@
           const text = String(body.text || "").trim();
           if (!text) throw new ApiError("Tulis apa yang perlu dibetulkan.");
           r.fixes = [...(r.fixes || []), { text: text.slice(0, 2000), at: Date.now() }];
-          r.stage = "bekerja"; r.tested = false; r.apk = null;
-          if (r.agent === "gemini") {
+          r.stage = "bekerja"; r.tested = false; r.apk = null; r.semakan = null; r.abaikanSemakan = false;
+          if (r.agent === "gemini" && r.issue) {
+            // "/tukang pembetulan" on the request's issue starts the next round of the Tukang workflow.
             await needToken();
-            const mention = String(s.tukang?.geminiMention || "").trim();
-            const n = r.pr ? r.pr.number : r.issue ? r.issue.number : null;
-            if (n) await git.comment(repo(), n, `${mention ? mention + " " : ""}Pembetulan diminta:\n\n${text}`);
+            await git.comment(repo(), r.issue.number, `/tukang pembetulan\n\n${text}`);
           }
           await save();
           return { request: r };
@@ -742,6 +751,21 @@
           r.stage = "ditolak";
           await save();
           return { request: r, next: Upgrade.nextInQueue(reqs) };
+        }
+        // Penyemak (Phase 7.2): the changed files of the pull request, then the reviewer's verdict.
+        if (method === "GET" && d === "diff") {
+          if (!r.pr) throw new ApiError("Belum ada pull request.");
+          await needToken();
+          const files = await git.request("GET", `/repos/${repo()}/pulls/${r.pr.number}/files?per_page=60`);
+          let total = 0;
+          return { files: (files || []).map((f) => { const patch = String(f.patch || "").slice(0, 6000); total += patch.length; return { path: f.filename, status: f.status, patch: total > 60000 ? "(dipotong)" : patch }; }) };
+        }
+        if (method === "POST" && d === "semakan") {
+          r.semakan = { lulus: body.lulus === true, ringkasan: String(body.ringkasan || "").slice(0, 400), isu: (body.isu || []).map(String).slice(0, 10), oleh: String(body.oleh || ""), at: Date.now() };
+          r.peranan = { ...(r.peranan || {}), penyemak: { oleh: String(body.oleh || ""), i: Math.max(0, Number(body.i) || 0), o: Math.max(0, Number(body.o) || 0) } };
+          r.abaikanSemakan = false;
+          await save();
+          return { request: r };
         }
         if (method === "POST" && d === "masa") {
           // Cost and time are recorded as the work goes (tokens are estimated from text length).
