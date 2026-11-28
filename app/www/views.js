@@ -731,6 +731,11 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
     const s = A.sheet(n.title,
       h("p", { class: "muted" }, `${n.kind} · ${n.date}${n.time ? " " + n.time : ""}${n.amount ? " · " + rm(n.amount) : ""}`),
       n.text && n.text !== n.title ? h("p", { style: { whiteSpace: "pre-wrap" } }, n.text) : null,
+      n.attachId ? (() => {
+        const a = h("audio", { controls: true, style: { width: "100%" } });
+        Native.attachGet(n.attachId).then((d) => { if (d) a.src = `data:${n.mime || "audio/mp4"};base64,${d}`; else a.replaceWith(h("p", { class: "kecil" }, "Rakaman tak dijumpai dalam telefon ini.")); });
+        return a;
+      })() : null,
       h("div", { class: "row" },
         // Phase 7.2: Bank Idea -> an upgrade request for Asbab.
         n.kind === "idea" ? h("button", { class: "btn utama", onclick: () => { s.close(); Upgrades.newRequest(null, { text: `${n.title}${n.text && n.text !== n.title ? `: ${n.text}` : ""}` }); } }, "Jadikan permintaan") : null,
@@ -867,7 +872,7 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
     ["personaliti", "personaliti", "Personaliti", "personaliti cara bercakap nilai", "Otak kedua"],
     ["suara", "loceng", "Mod Bilal", "bilal solat azan masjid bunyi taklimat pagi check-in petang waktu senyap keutamaan ringkasan mingguan", "Peringatan"],
     ["akses", "telefon", "Akses telefon", "suis whatsapp email sms bank skrin senarai blok simpan jeda", "Peringatan"],
-    ["butang", "bulan", "Butang bulan terapung", "butang bulan jalur kedudukan terapung kamera lampu kunci", "Peringatan"],
+    ["butang", "bulan", "Pintasan butang bulan", "butang bulan jalur kedudukan terapung pintasan tangkap kamera lampu kunci app arahan", "Peringatan"],
     ["data", "data", "Data dan backup", "backup eksport pulih identiti had belanja", "Data dan keselamatan"],
     ["keselamatan", "kunci", "Kunci app", "cap jari pin kunci keselamatan", "Data dan keselamatan"],
     ["tentang", "info", "Tentang Asbab", "versi update kemas kini log perkembangan", "Tentang"],
@@ -1044,6 +1049,133 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
       },
     };
     page.append(await P[cat]());
+  }
+
+  /* ---------- Butang bulan dan pintasan (Phase 7.4; replaces the missing butangPage) ---------- */
+  // Long press and drag to order, drag from "Tambah pintasan" into the list, drag out to remove.
+  // ↑ ↓ ✕ stay for accessibility. At most 10 shortcuts; the native and the web moon use the same list.
+  function butangPage(s, save) {
+    let list = Shortcuts.normalize(s.bubbleItems);
+    let apps = null;
+    const phrases = Array.isArray(s.arahanPantas) ? s.arahanPantas.slice() : [];
+    const box = h("div", {});
+    const store = async () => { const ns = await save({ bubbleItems: list }); Object.assign(s, ns); Native.bubbleSync(); };
+    const ICONS = { chat: ICON.chat, hari: ICON.hari, project: ICON.project, catatan: ICON.catatan, tetapan: ICON.tetapan, belanja: ICON.wang, cari: ICON.cari, suara: ICON.mic, kamera: ICON.kamera, lampu: ICON.lampu, kunci: ICON.kunci, rakam: ICON.bunyi, tangkap: ICON.gambar };
+    const iconOf = (sc) => (sc.jenis === "app" && sc.icon ? h("img", { src: `data:image/png;base64,${sc.icon}`, alt: "" }) : h("span", { html: sc.jenis === "arahan" ? ICON.send : ICONS[sc.id] || ICON.project }));
+    const status = h("div", { class: "kad" });
+    const paintStatus = async () => {
+      const b = await Native.bubbleNative();
+      status.replaceChildren(
+        h("label", { class: "toggle" }, h("span", {}, "Tunjuk di atas app lain", h("span", { class: "kecil", style: { display: "block" } }, "Di dalam Asbab, butang bulan Android digunakan bila kebenaran paparan atas app lain diberi.")),
+          h("input", { type: "checkbox", checked: !!s.bubble, onchange: async (e) => { Object.assign(s, await save({ bubble: e.target.checked })); await Native.bubbleSync({ unhide: true }); A.moonCheck?.(); } })),
+        h("p", { class: "kecil" }, b.aktif ? "✓ Butang bulan Android aktif (juga di dalam Asbab)." : "Kebenaran \"Paparan atas app lain\" belum diberi: butang bulan dalam app digunakan buat masa ini."),
+        h("div", { class: "baris-aksi" },
+          b.aktif ? null : h("button", { class: "cip", onclick: () => Native.openSettings("overlay") }, "Beri kebenaran"),
+          h("button", { class: "cip", onclick: async () => { await Native.bubbleSync({ unhide: true, resetPosition: true }); A.moonCheck?.(); A.toast("Butang bulan ditunjuk semula"); } }, "Tunjuk semula di tepi skrin")));
+    };
+    const listEl = h("div", { class: "senarai senarai-pintas" });
+    const paint = () => {
+      listEl.replaceChildren(...list.map((sc, i) => {
+        const row = h("div", { class: "pintas-baris", "data-i": i },
+          h("span", { class: "ik" }, iconOf(sc)),
+          h("span", { class: "teks" }, h("strong", {}, sc.label), h("span", { class: "kecil-baris" }, { halaman: "Halaman", project: "Project", subjek: "Subjek", telefon: "Tindakan telefon", arahan: "Arahan pantas", app: "App" }[sc.jenis])),
+          h("span", { class: "alat" },
+            h("button", { "aria-label": `Naikkan ${sc.label}`, disabled: i === 0, onclick: async () => { list = Shortcuts.move(list, i, i - 1); paint(); await store(); } }, "↑"),
+            h("button", { "aria-label": `Turunkan ${sc.label}`, disabled: i === list.length - 1, onclick: async () => { list = Shortcuts.move(list, i, i + 1); paint(); await store(); } }, "↓"),
+            h("button", { "aria-label": `Buang ${sc.label}`, onclick: async () => { list = Shortcuts.remove(list, i); paint(); await store(); } }, "✕")));
+        dragSource(row, { from: i });
+        return row;
+      }));
+      count.textContent = `${list.length} / ${Shortcuts.MAX}`;
+    };
+    const count = h("span", { class: "kecil" });
+    // Drag: long press lifts a row (or a catalogue chip); a ghost follows the finger.
+    let drag = null;
+    function dragSource(el, info) {
+      let t = null, x0 = 0, y0 = 0;
+      el.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("button") && !el.classList.contains("cip-pintas")) return;
+        x0 = e.clientX; y0 = e.clientY;
+        t = setTimeout(() => {
+          navigator.vibrate?.(15);
+          const r = el.getBoundingClientRect();
+          const ghost = el.cloneNode(true); ghost.classList.add("hantu-seret");
+          Object.assign(ghost.style, { width: r.width + "px", left: r.left + "px", top: r.top + "px" });
+          document.body.append(ghost);
+          el.classList.add("diseret");
+          drag = { ...info, el, ghost, dy: y0 - r.top, dx: x0 - r.left };
+          el.setPointerCapture?.(e.pointerId);
+        }, 350);
+      });
+      el.addEventListener("pointermove", (e) => {
+        if (!drag) { if (Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) > 10) clearTimeout(t); return; }
+        drag.ghost.style.top = e.clientY - drag.dy + "px"; drag.ghost.style.left = e.clientX - drag.dx + "px";
+        const lr = listEl.getBoundingClientRect();
+        const inside = e.clientY > lr.top - 30 && e.clientY < lr.bottom + 30 && e.clientX > lr.left - 30 && e.clientX < lr.right + 30;
+        listEl.classList.toggle("sasaran", inside);
+        drag.ghost.classList.toggle("buang", drag.from != null && !inside);
+        drag.at = inside ? Math.max(0, Math.min(list.length, [...listEl.children].filter((c) => c.getBoundingClientRect().top + c.offsetHeight / 2 < e.clientY).length)) : null;
+        listEl.querySelectorAll(".pintas-baris").forEach((c, j) => c.classList.toggle("ruang", j === drag.at));
+      });
+      const end = async () => {
+        clearTimeout(t);
+        if (!drag) return;
+        const d = drag; drag = null;
+        d.ghost.remove(); d.el.classList.remove("diseret"); listEl.classList.remove("sasaran");
+        listEl.querySelectorAll(".ruang").forEach((c) => c.classList.remove("ruang"));
+        if (d.from != null) {
+          if (d.at == null) { list = Shortcuts.remove(list, d.from); A.toast("Pintasan dibuang"); }
+          else list = Shortcuts.move(list, d.from, d.at > d.from ? d.at - 1 : d.at);
+        } else if (d.at != null) {
+          const r = Shortcuts.add(list, d.item, d.at);
+          if (!r.ok) return A.toast(r.why);
+          list = r.list;
+        } else return;
+        paint(); await store();
+      };
+      el.addEventListener("pointerup", end);
+      el.addEventListener("pointercancel", end);
+    }
+    const catBox = h("div", {});
+    const paintCat = async () => {
+      const k = [];
+      for (const p of A.boot.projects.filter((x) => x.type === "belajar")) {
+        try { const kj = (await A.api(`kerja/${p.id}`)).kerja; k.push(...kj.subjek.map((x) => ({ ...x, projectId: p.id }))); } catch { /* skip */ }
+      }
+      const groups = Shortcuts.catalogue({ projects: A.boot.projects, subjects: k, phrases, apps: apps || [] });
+      catBox.replaceChildren(...groups.map((g) => h("div", { class: "grup-pintas" }, h("div", { class: "kecil" }, g.grup),
+        ...(g.grup === "App lain" && !apps ? [h("button", { class: "cip", onclick: async (e) => { e.target.textContent = "Memuatkan…"; apps = await Native.listApps(); paintCat(); } }, "Muat senarai app")] : []),
+        ...(g.grup === "Arahan pantas" ? [arahanInput()] : []),
+        ...g.items.map((it) => {
+          const have = list.some((x) => Shortcuts.key(x) === Shortcuts.key(it));
+          const chip = h("button", { class: `cip cip-pintas${have ? " ada" : ""}`, onclick: async () => {
+            if (have) return;
+            const r = Shortcuts.add(list, it);
+            if (!r.ok) return A.toast(r.why);
+            list = r.list; paint(); paintCat(); await store();
+          } }, it.jenis === "app" && it.icon ? h("img", { src: `data:image/png;base64,${it.icon}`, alt: "" }) : null, `${have ? "✓ " : "+ "}${it.label}`);
+          if (!have) dragSource(chip, { item: it });
+          return chip;
+        }))));
+    };
+    const arahanInput = () => {
+      const inp = h("input", { placeholder: "Ayat tetap, contoh: Apa jadual aku hari ni?", "aria-label": "Arahan pantas baharu" });
+      return h("div", { class: "row", style: { marginBottom: "6px" } }, inp, h("button", { class: "cip", onclick: async () => {
+        const t = inp.value.trim(); if (!t) return;
+        phrases.push(t);
+        Object.assign(s, await save({ arahanPantas: phrases.slice(-20) }));
+        paintCat();
+      } }, "Tambah"));
+    };
+    paint(); paintStatus(); paintCat();
+    box.append(status,
+      h("div", { class: "kumpulan" }, h("h4", {}, "Pintasan "), count),
+      h("p", { class: "kecil" }, "Tekan lama dan seret untuk susun. Seret keluar dari senarai untuk buang. Pada butang bulan: tekan dan leret sepanjang jalur untuk lihat nama; lepas pada ikon untuk buka."),
+      listEl,
+      h("div", { class: "kumpulan" }, h("h4", {}, "Tambah pintasan")),
+      h("p", { class: "kecil" }, "Tekan untuk tambah di hujung, atau tekan lama dan seret ke tempat dalam senarai."),
+      catBox);
+    return box;
   }
 
   /* ---------- Phase 7.2: who does what when Asbab upgrades itself ---------- */

@@ -89,6 +89,8 @@
           title: String(it.title).slice(0, 200), text: String(it.text || "").slice(0, 2000),
           date: it.date || now().date, time: it.time || "",
           amount: Number.isFinite(amount) ? amount : undefined,
+          // Phase 7.4: a voice note points to its recording on the phone (the file itself is never backed up).
+          ...(it.attachId ? { attachId: String(it.attachId).slice(0, 60), mime: String(it.mime || "").slice(0, 40) } : {}),
         };
         list.push(n);
         added.push(n);
@@ -530,6 +532,32 @@
           const k = await keys0();
           return { hasil: { nama: s.name, zon: s.zone, modBilalMinit: s.bilalLead, taklimat: s.briefTime, checkin: s.checkinTime, waktuSenyap: `${s.quietFrom}-${s.quietTo}`, otakKedua: s.aiEnabled, mintaIzinDulu: s.askBeforeAI, penyediaAdaKey: Ai.IDS.filter((id) => k[id]), github: !!k.github, backup: !!s.backupRepo, hadBelanja: s.belanjaHad, aksesTelefon: Object.keys(s.access || {}).filter((x) => s.access[x]) }, ringkas: "tetapan semasa" };
         }
+      }
+      // Phase 7.4 Tangkap card: ✓ Betul (all or chosen items, maybe edited), ✕ Salah (kept as a correction example).
+      if (a === "tangkap" && method === "POST") {
+        const list = await messages(MAIN_ROOM);
+        const m = list.find((x) => x.id === body.msgId && x.tangkap);
+        if (!m) throw new ApiError("Tak jumpa.", 404);
+        const t = m.tangkap;
+        if (t.status !== "menunggu") return { message: m, saved: [] };
+        let saved = [];
+        if (body.aksi === "betul") {
+          const src = Array.isArray(body.items) ? body.items : (t.items || []).filter((_, i) => !Array.isArray(body.pilih) || body.pilih.includes(i));
+          const clean = SecondBrain.cleanNotes(src.map((x) => ({ kind: x.kind, title: x.title, date: x.date, time: x.time, amount: x.amount })), now().date);
+          const notesIn = clean.length ? clean : (!(t.items || []).length ? [{ kind: "nota", title: `Tangkap: ${t.app}`, date: now().date, time: "" }] : []);
+          saved = notesIn.length ? await addNotes(notesIn.map((n, i) => ({ ...n, text: (src[i] && src[i].petikan) || t.ringkas || "" })), "tangkap") : [];
+          t.status = "disahkan";
+          m.savedIds = saved.map((n) => n.id);
+          m.links = linksFor(saved);
+          if (saved.length) changed();
+        } else if (body.aksi === "salah") {
+          t.status = "dibuang";
+          const ex = await get("tangkap:pembetulan", []);
+          ex.push({ ts: Date.now(), app: t.app, ringkas: t.ringkas, items: t.items, betul: Array.isArray(body.items) ? body.items : [] });
+          await put("tangkap:pembetulan", ex.slice(-50));
+        } else throw new ApiError("Tindakan tak dikenali.");
+        await put(`msgs:${MAIN_ROOM}`, list);
+        return { message: m, saved };
       }
       // Undo a personal record saved from chat (Phase 7.3: "Batal" under the answer).
       if (a === "batal-simpan" && method === "POST") {

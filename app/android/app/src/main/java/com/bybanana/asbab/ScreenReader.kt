@@ -60,6 +60,49 @@ class ScreenReader : AccessibilityService() {
         for (i in 0 until node.childCount) collect(node.getChild(i), sb, depth + 1)
     }
 
+    /* ---------- Phase 7.4 Tangkap: read the screen now, only when Amin asks ---------- */
+    data class Read(val pkg: String, val text: String, val denied: Boolean)
+
+    /** Text of the app on screen right now (any app except banking, e-wallet, password and OTP apps). */
+    fun readNow(): Read? {
+        val root = rootInActiveWindow ?: return null
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg == packageName) return Read(pkg, "", false)
+        if (Privacy.screenDenied(pkg) || Privacy.isBank(pkg)) return Read(pkg, "", true)
+        val sb = StringBuilder()
+        collectAll(root, sb, 0)
+        return Read(pkg, sb.toString().trim(), false)
+    }
+
+    private fun collectAll(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int) {
+        if (node == null || depth > 40 || sb.length > 12_000) return
+        if (node.isPassword) return
+        (node.text ?: node.contentDescription)?.toString()?.takeIf { it.isNotBlank() && !node.isEditable }?.let { sb.append(it).append('\n') }
+        for (i in 0 until node.childCount) collectAll(node.getChild(i), sb, depth + 1)
+    }
+
+    /** Fallback when an app shows no readable text: a screenshot read with on-phone text recognition (Android 11+). */
+    fun screenshotText(done: (String?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return done(null)
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    try {
+                        val hw = android.graphics.Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                        val bmp = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        result.hardwareBuffer.close()
+                        if (bmp == null) return done(null)
+                        com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+                            .process(com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0))
+                            .addOnSuccessListener { done(it.text) }
+                            .addOnFailureListener { done(null) }
+                    } catch (e: Throwable) { done(null) }
+                }
+                override fun onFailure(errorCode: Int) = done(null)
+            })
+        } catch (e: Throwable) { done(null) }
+    }
+
     override fun onInterrupt() {}
 
     /** Lock-screen shortcut for the floating moon button (Android 9+). */

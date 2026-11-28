@@ -98,6 +98,8 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+        <!-- Phase 7.4: "Betul" on the Tangkap notification saves without opening Asbab. -->
+        <receiver android:name=".TangkapReceiver" android:exported="false" />
     </application>
 
     <!-- Permissions -->
@@ -133,7 +135,7 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
-        <!-- App names for the daily usage summary -->
+        <!-- App names for the daily usage summary, and "App lain" moon shortcuts (Phase 7.4) -->
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

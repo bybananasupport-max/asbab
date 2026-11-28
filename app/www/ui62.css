@@ -582,6 +582,38 @@ body.seg-sembang.papan-kekunci main#view { padding-bottom: calc(var(--kb, 0px) +
 .tarik-cari { position: fixed; top: calc(10px + var(--sa-top)); left: 50%; transform: translateX(-50%); z-index: 80; padding: 7px 14px; border-radius: 99px;
   background: var(--kaca); border: 1px solid var(--garis); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); font-size: .82rem; color: var(--pudar); pointer-events: none; }
 .tarik-cari.sedia { color: var(--teks); border-color: var(--aksen); }
+
+/* ================= Phase 7.4: one moon, shortcuts, Tangkap ================= */
+body.bulan-asli .gel, body.bulan-asli .gelap-g { display: none !important; }
+.gel .senarai-g button.disentuh { transform: scale(1.28) !important; background: rgba(255,255,255,.22); }
+.gel .senarai-g .huruf { font-weight: 700; font-size: .9rem; }
+.label-g { position: fixed; z-index: 60; transform: translateY(-50%); padding: 6px 12px; border-radius: 14px; font-size: .88rem; pointer-events: none;
+  background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--teks); border: 1px solid var(--garis); box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+.kad-tangkap { margin-top: 8px; display: grid; gap: 8px; }
+.item-tangkap { display: flex; gap: 10px; align-items: flex-start; }
+.item-tangkap input { width: 20px; height: 20px; min-height: 0; margin-top: 2px; accent-color: var(--aksen); }
+.item-tangkap > span { display: grid; gap: 2px; min-width: 0; }
+.petikan { font-size: .78rem; color: var(--pudar); font-style: italic; quotes: "“" "”"; border-left: 2px solid var(--garis); padding-left: 8px; }
+.senarai-pintas { transition: box-shadow .2s; }
+.senarai-pintas.sasaran { box-shadow: 0 0 0 2px var(--aksen); }
+.pintas-baris { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--garis); touch-action: pan-y; user-select: none; -webkit-user-select: none; transition: margin .15s; background: var(--kad); }
+.pintas-baris:last-child { border-bottom: 0; }
+.pintas-baris.ruang { margin-top: 52px; }
+.pintas-baris.diseret { opacity: .35; }
+.pintas-baris .ik { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--kad); border: 1px solid var(--garis); overflow: hidden; }
+.pintas-baris .ik svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+.pintas-baris .ik img, .cip-pintas img { width: 22px; height: 22px; border-radius: 6px; }
+.pintas-baris .teks { flex: 1; min-width: 0; display: grid; }
+.pintas-baris .alat { margin-left: auto; display: flex; gap: 4px; }
+.pintas-baris .alat button { width: 32px; height: 32px; border-radius: 10px; background: var(--kad); border: 1px solid var(--garis); color: var(--teks); padding: 0; }
+.pintas-baris .alat button:disabled { opacity: .3; }
+.grup-pintas { margin-bottom: 10px; }
+.grup-pintas .kecil { margin: 8px 0 6px; }
+.cip-pintas { margin: 0 6px 6px 0; touch-action: pan-y; }
+.cip-pintas.ada { opacity: .5; }
+.hantu-seret { position: fixed; z-index: 90; pointer-events: none; box-shadow: 0 14px 40px rgba(0,0,0,.45); border-radius: 14px; transform: scale(1.03); }
+.hantu-seret.buang { opacity: .5; outline: 2px solid var(--bahaya); }
+.kumpulan > .kecil { margin-left: 4px; }
 /* Phase 7.2: roles on the request card, reviewer verdict */
 .peranan-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; margin: 8px 0 2px; }
 .peranan-list > div { display: grid; gap: 1px; padding: 6px 8px; border-radius: 10px; background: var(--kad); border: 1px solid var(--garis); min-width: 0; }

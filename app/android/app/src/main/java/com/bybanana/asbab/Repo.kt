@@ -46,17 +46,20 @@ class Repo(context: Context) {
     }
 
     /** Adds a message that Asbab starts itself to the pinned main room "Asbab", and marks it unread. */
-    fun addProactiveMessage(text: String, roomId: String = "utama", roomName: String = "Asbab") {
+    /** Phase 7.4: extra = more fields on the message (e.g. the Tangkap card); returns the message id. */
+    fun addProactiveMessage(text: String, roomId: String = "utama", roomName: String = "Asbab", extra: JSONObject? = null): String {
         val now = System.currentTimeMillis()
+        val msgId = java.lang.Long.toString(now, 36) + (100..999).random()
         db.update("msgs:$roomId") { raw ->
             val list = try { JSONArray(raw ?: "[]") } catch (e: Exception) { JSONArray() }
             list.put(JSONObject().apply {
-                put("id", java.lang.Long.toString(now, 36) + (100..999).random())
+                put("id", msgId)
                 put("ts", now)
                 put("role", "asbab")
                 put("text", text)
                 put("ai", false)
                 put("proactive", true)
+                extra?.let { e -> for (k in e.keys()) put(k, e.get(k)) }
             })
             // Keep the last 500 messages, like the web version.
             val start = maxOf(0, list.length() - 500)
@@ -84,6 +87,21 @@ class Repo(context: Context) {
             }
             rooms.toString()
         }
+        return msgId
+    }
+
+    /** Phase 7.4: changes one stored message (e.g. marks a Tangkap card as saved). */
+    fun updateMessage(roomId: String, msgId: String, change: (JSONObject) -> Unit): JSONObject? {
+        var found: JSONObject? = null
+        db.update("msgs:$roomId") { raw ->
+            val list = try { JSONArray(raw ?: "[]") } catch (e: Exception) { JSONArray() }
+            for (i in 0 until list.length()) {
+                val m = list.optJSONObject(i) ?: continue
+                if (m.optString("id") == msgId) { change(m); found = m }
+            }
+            list.toString()
+        }
+        return found
     }
 
     fun prayer(zone: String, date: String): PrayerDay? = PrayerDay.fromJson(db.get("prayer:$zone:$date"))

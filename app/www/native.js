@@ -247,7 +247,13 @@
     catch { return { url, ok: false, ralat: "Tak dapat dihubungi", ms: Date.now() - t0 }; }
   }
 
+  /* ---------- Phase 7.4: one moon, shortcuts, Tangkap ---------- */
+  const bubbleNative = async () => (Asbab ? Asbab.bubbleNative() : { aktif: false });
+  const listApps = async () => (Asbab ? (await Asbab.listApps()).apps || [] : []);
+  const tangkap = (lama = false) => (Asbab ? Asbab.tangkap({ lama }) : Promise.reject(new Error("Tangkap hanya dalam app Android.")));
+
   window.Native = {
+    bubbleNative, listApps, tangkap,
     siteAudit,
     notify, downloadInstall, crashLog, crashClear, bootOk,
     aiStop, attachPut, attachGet, ocr, copyText, shareText, edgeSwipe,
