@@ -23,7 +23,15 @@
       help: "Dapatkan key di platform.openai.com > API keys. Bayaran ikut penggunaan (perlu kredit).",
       privacy: "", fallbackChat: "", fallbackCoding: "", cap: 60,
     },
+    {
+      // Phase 7.5: any service that speaks the OpenAI chat API (e.g. OpenRouter, Groq, a local server).
+      id: "serasi", label: "Serasi OpenAI", site: "", keyHint: "Key API penyedia tersebut", compat: true,
+      help: "Untuk penyedia yang serasi dengan API OpenAI. Isi alamat API (contoh https://openrouter.ai/api/v1), key dan model.",
+      privacy: "", fallbackChat: "", fallbackCoding: "", cap: 60,
+    },
   ];
+  // Official usage pages, opened from Tetapan > Otak kedua.
+  const DASHBOARD = { gemini: "https://aistudio.google.com/usage", claude: "https://console.anthropic.com/settings/usage", openai: "https://platform.openai.com/usage" };
   const IDS = PROVIDERS.map((p) => p.id);
   const DEFAULT_ORDER = ["gemini", "claude", "openai"];
   const byId = (id) => PROVIDERS.find((p) => p.id === id) || null;
@@ -43,7 +51,11 @@
         codingModel: o.codingModel || legacyCoding || p.fallbackCoding,
         cap: Number.isFinite(Number(o.cap)) && o.cap !== "" && o.cap != null ? Math.max(0, Math.min(10000, Number(o.cap))) : (p.id === "gemini" ? p.cap : (s.aiDailyCap ?? p.cap)),
         personal: o.personal === true,
+        // Phase 7.5: Amin's prices (RM per 1M tokens), monthly limit in RM, and the address for the compatible card.
+        hargaMasuk: Math.max(0, Number(o.hargaMasuk) || 0), hargaKeluar: Math.max(0, Number(o.hargaKeluar) || 0),
+        hadBulananRM: Math.max(0, Number(o.hadBulananRM) || 0), baseUrl: String(o.baseUrl || ""),
       };
+      if (p.compat && o.on == null) providers[p.id].on = false;
     }
     const role = (r) => (byId(ai.roles && ai.roles[r]) ? ai.roles[r] : "gemini");
     const order = [...(ai.order || []), ...DEFAULT_ORDER].filter((id, i, a) => byId(id) && a.indexOf(id) === i);
@@ -64,7 +76,7 @@
   }
 
   // Attachment kinds each provider reads (same as ProviderSpec.reads in Kotlin, Phase 6.2).
-  const READS = { gemini: ["image", "pdf", "video", "audio"], claude: ["image", "pdf"], openai: ["image", "pdf"] };
+  const READS = { gemini: ["image", "pdf", "video", "audio"], claude: ["image", "pdf"], openai: ["image", "pdf"], serasi: ["image"] };
   const kindOf = (mime) => (/^image\//.test(mime) ? "image" : /^video\//.test(mime) ? "video" : /^audio\//.test(mime) ? "audio" : mime === "application/pdf" ? "pdf" : "other");
   // Chain for a message with attachments: only providers that read every kind. switchedFrom = the provider
   // that would have answered but cannot read them (so Asbab can say which one it used instead).
@@ -102,5 +114,5 @@
     return [...c.order, ...IDS].filter((id, i, a) => a.indexOf(id) === i && c.providers[id].on && keys[id]);
   }
 
-  return { PROVIDERS, IDS, DEFAULT_ORDER, byId, config, chain, ready, label, totalCap, active , READS, kindOf, chainFor };
+  return { PROVIDERS, IDS, DEFAULT_ORDER, byId, config, chain, ready, label, totalCap, active , READS, kindOf, chainFor, DASHBOARD };
 });

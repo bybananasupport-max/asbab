@@ -71,10 +71,17 @@ interface ProviderSpec {
     fun parseModels(body: String): List<String>
     fun pickDefault(models: List<String>, role: String): String?
     fun error(status: Int, body: String): AiError
+
+    /** Phase 7.5: tokens used, from one parsed response or stream chunk: [input, output] (-1 = not in this chunk). */
+    fun usage(o: JSONObject): IntArray? = null
+    /** Phase 7.5: web search through the provider's own search feature (one request, not streamed). */
+    fun searchCall(key: String, model: String, system: String, prompt: String, maxTokens: Int): HttpCall? = null
+    /** Answer text and sources (title, url) of a search reply. */
+    fun parseSearch(body: String): Pair<String, List<Pair<String, String>>> = completeText(body) to emptyList()
 }
 
 object Providers {
-    val ALL: List<ProviderSpec> = listOf(GeminiSpec, ClaudeSpec, OpenAiSpec)
+    val ALL: List<ProviderSpec> = listOf(GeminiSpec, ClaudeSpec, OpenAiSpec, CompatSpec)
     fun byId(id: String): ProviderSpec? = ALL.firstOrNull { it.id == id }
     val IDS get() = ALL.map { it.id }
 }
@@ -224,6 +231,24 @@ object GeminiSpec : ProviderSpec {
             else -> genericError(label, status, msg)
         }
     }
+
+    override fun usage(o: JSONObject): IntArray? = o.optJSONObject("usageMetadata")?.let {
+        intArrayOf(it.optInt("promptTokenCount", -1), it.optInt("candidatesTokenCount", 0) + it.optInt("thoughtsTokenCount", 0))
+    }
+
+    // Google Search grounding: the answer comes with the web pages it used.
+    override fun searchCall(key: String, model: String, system: String, prompt: String, maxTokens: Int): HttpCall {
+        val g = generate(key, model, system, prompt, maxTokens, false)
+        val body = JSONObject(g.body!!).put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+        return g.copy(body = body.toString())
+    }
+
+    override fun parseSearch(body: String): Pair<String, List<Pair<String, String>>> {
+        val o = JSONObject(body)
+        val chunks = o.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
+        val src = (0 until (chunks?.length() ?: 0)).mapNotNull { i -> chunks!!.optJSONObject(i)?.optJSONObject("web")?.let { it.optString("title") to it.optString("uri") } }
+        return textOf(o) to src.distinctBy { it.second }.take(8)
+    }
 }
 
 /* ---------- Claude (Anthropic API) ---------- */
@@ -305,16 +330,44 @@ object ClaudeSpec : ProviderSpec {
             else -> genericError(label, status, msg)
         }
     }
+
+    override fun usage(o: JSONObject): IntArray? = when (o.optString("type")) {
+        "message_start" -> o.optJSONObject("message")?.optJSONObject("usage")?.let { intArrayOf(it.optInt("input_tokens", -1), it.optInt("output_tokens", 0)) }
+        "message_delta" -> o.optJSONObject("usage")?.let { intArrayOf(-1, it.optInt("output_tokens", 0)) }
+        else -> o.optJSONObject("usage")?.let { intArrayOf(it.optInt("input_tokens", -1), it.optInt("output_tokens", 0)) }
+    }
+
+    // Claude's own web search tool; citations on the text blocks become the sources.
+    override fun searchCall(key: String, model: String, system: String, prompt: String, maxTokens: Int): HttpCall {
+        val g = generate(key, model, system, prompt, maxTokens, false)
+        val body = JSONObject(g.body!!).put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)))
+        return g.copy(body = body.toString())
+    }
+
+    override fun parseSearch(body: String): Pair<String, List<Pair<String, String>>> {
+        val a = JSONObject(body).optJSONArray("content") ?: return "" to emptyList()
+        val text = StringBuilder()
+        val src = mutableListOf<Pair<String, String>>()
+        for (i in 0 until a.length()) {
+            val b = a.optJSONObject(i) ?: continue
+            if (b.optString("type") == "text") {
+                text.append(b.optString("text"))
+                val c = b.optJSONArray("citations")
+                for (j in 0 until (c?.length() ?: 0)) c!!.optJSONObject(j)?.let { src += it.optString("title") to it.optString("url") }
+            }
+        }
+        return text.toString().trim() to src.filter { it.second.isNotBlank() }.distinctBy { it.second }.take(8)
+    }
 }
 
 /* ---------- OpenAI (OpenAI API) ---------- */
 
-object OpenAiSpec : ProviderSpec {
-    override val id = "openai"
-    override val label = "OpenAI"
+/** OpenAI and any "OpenAI-compatible" service share this code (Phase 7.5); only the address differs. */
+open class OpenAiLike(override val id: String, override val label: String) : ProviderSpec {
     override val fallbackChat = ""
     override val fallbackCoding = ""
-    private const val BASE = "https://api.openai.com/v1"
+    open val base: String get() = "https://api.openai.com/v1"
+    private val BASE get() = base
 
     private fun headers(key: String) = mapOf("authorization" to "Bearer $key", "content-type" to "application/json")
 
@@ -336,7 +389,7 @@ object OpenAiSpec : ProviderSpec {
             msgs.put(JSONObject().put("role", "user").put("content", content))
             put("messages", msgs)
             put("max_completion_tokens", maxTokens.coerceIn(16, 64_000))
-            if (stream) put("stream", true)
+            if (stream) { put("stream", true); put("stream_options", JSONObject().put("include_usage", true)) }
         }
         return HttpCall("POST", "$BASE/chat/completions", headers(key), body.toString())
     }
@@ -378,6 +431,37 @@ object OpenAiSpec : ProviderSpec {
 
     override fun error(status: Int, body: String): AiError = openAiError(status, body).copy(detail = rawDetail(status, body))
 
+    override fun usage(o: JSONObject): IntArray? = o.optJSONObject("usage")?.let {
+        intArrayOf(it.optInt("prompt_tokens", it.optInt("input_tokens", -1)), it.optInt("completion_tokens", it.optInt("output_tokens", 0)))
+    }
+
+    // OpenAI's web search runs through the Responses API; url citations become the sources.
+    override fun searchCall(key: String, model: String, system: String, prompt: String, maxTokens: Int): HttpCall? {
+        if (id != "openai") return null
+        val body = JSONObject().put("model", model).put("instructions", system).put("input", prompt)
+            .put("max_output_tokens", maxTokens.coerceIn(16, 64_000)).put("tools", JSONArray().put(JSONObject().put("type", "web_search")))
+        return HttpCall("POST", "$BASE/responses", headers(key), body.toString())
+    }
+
+    override fun parseSearch(body: String): Pair<String, List<Pair<String, String>>> {
+        val out = JSONObject(body).optJSONArray("output") ?: return "" to emptyList()
+        val text = StringBuilder()
+        val src = mutableListOf<Pair<String, String>>()
+        for (i in 0 until out.length()) {
+            val item = out.optJSONObject(i) ?: continue
+            if (item.optString("type") != "message") continue
+            val c = item.optJSONArray("content") ?: continue
+            for (j in 0 until c.length()) {
+                val part = c.optJSONObject(j) ?: continue
+                if (part.optString("type") != "output_text") continue
+                text.append(part.optString("text"))
+                val ann = part.optJSONArray("annotations")
+                for (k in 0 until (ann?.length() ?: 0)) ann!!.optJSONObject(k)?.takeIf { it.optString("type") == "url_citation" }?.let { src += it.optString("title") to it.optString("url") }
+            }
+        }
+        return text.toString().trim() to src.distinctBy { it.second }.take(8)
+    }
+
     private fun openAiError(status: Int, body: String): AiError {
         val msg = apiMessage(body)
         val m = (msg + body).lowercase()
@@ -391,10 +475,28 @@ object OpenAiSpec : ProviderSpec {
     }
 }
 
+object OpenAiSpec : OpenAiLike("openai", "OpenAI")
+
+/**
+ * Phase 7.5: any service that speaks the OpenAI chat API (address, key and model set by Amin).
+ * The address is read from settings before each request (AiRouter.config).
+ */
+object CompatSpec : OpenAiLike("serasi", "Serasi OpenAI") {
+    @Volatile var url: String = ""
+    override val base: String get() = url.trim().trimEnd('/')
+    override val reads = setOf("image")
+    override fun pickDefault(models: List<String>, role: String): String? = models.firstOrNull()
+}
+
 /* ---------- settings, usage and fallback order ---------- */
 
-data class ProviderConfig(val on: Boolean, val chatModel: String, val codingModel: String, val cap: Int, val personal: Boolean) {
-    fun model(role: String) = if (role == "coding") codingModel else chatModel
+data class ProviderConfig(
+    val on: Boolean, val chatModel: String, val codingModel: String, val cap: Int, val personal: Boolean,
+    // Phase 7.5: Amin's own prices (RM per 1 million tokens) and monthly limit in RM (0 = none).
+    val priceIn: Double = 0.0, val priceOut: Double = 0.0, val monthlyRM: Double = 0.0, val baseUrl: String = "",
+) {
+    // "fikir" (Mod Fikir dalam) uses the stronger model chosen for coding.
+    fun model(role: String) = if (role == "coding" || role == "fikir") codingModel else chatModel
 }
 
 data class AiConfig(
@@ -456,11 +558,15 @@ data class AiConfig(
                 val legacyChat = if (spec.id == "claude") s.optString("modelLight") else ""
                 val legacyCoding = if (spec.id == "claude") s.optString("modelHeavy") else ""
                 spec.id to ProviderConfig(
-                    on = o.optBoolean("on", true),
+                    on = o.optBoolean("on", spec.id != "serasi"), // the OpenAI-compatible card starts off
                     chatModel = o.optString("chatModel").ifBlank { legacyChat.ifBlank { spec.fallbackChat } },
                     codingModel = o.optString("codingModel").ifBlank { legacyCoding.ifBlank { spec.fallbackCoding } },
                     cap = o.optInt("cap", if (spec.id == "gemini") 20 else legacyCap).coerceIn(0, 10_000),
                     personal = o.optBoolean("personal", false),
+                    priceIn = o.optDouble("hargaMasuk", 0.0).takeIf { it.isFinite() && it >= 0 } ?: 0.0,
+                    priceOut = o.optDouble("hargaKeluar", 0.0).takeIf { it.isFinite() && it >= 0 } ?: 0.0,
+                    monthlyRM = o.optDouble("hadBulananRM", 0.0).takeIf { it.isFinite() && it >= 0 } ?: 0.0,
+                    baseUrl = o.optString("baseUrl"),
                 )
             }
             val rolesObj = ai.optJSONObject("roles")

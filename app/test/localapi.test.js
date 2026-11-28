@@ -535,3 +535,24 @@ describe("Tangkap card (Phase 7.4)", () => {
     expect(r.saved[0]).toMatchObject({ kind: "nota", title: "Tangkap: WhatsApp" });
   });
 });
+
+describe("answer quality (Phase 7.5)", () => {
+  it("👍 / 👎 and corrections are kept as training data, only for Amin's own AI answers", async () => {
+    await api("chat", { method: "POST", body: { roomId: "utama", text: "apa itu API?" } });
+    const { message } = await api("chat/finish", { method: "POST", body: { roomId: "utama", text: "API ialah...", provider: "gemini", tokensIn: 120, tokensOut: 40, sources: [{ title: "A", url: "https://a.my" }, { title: "jahat", url: "javascript:x" }] } });
+    expect(message.tokens).toEqual({ i: 120, o: 40 });
+    expect(message.sources).toEqual([{ title: "A", url: "https://a.my" }]);
+    await api("maklum-balas", { method: "POST", body: { msgId: message.id, nilai: -1, betul: "API ialah cara dua program berhubung." } });
+    const data = await store.get("latihan", []);
+    expect(data).toHaveLength(1);
+    expect(data[0]).toMatchObject({ soalan: "apa itu API?", nilai: -1, betul: "API ialah cara dua program berhubung." });
+    const own = await api("chat", { method: "POST", body: { roomId: "utama", text: "belanja RM5 teh" } });
+    await expect(api("maklum-balas", { method: "POST", body: { msgId: own.messages[0].id, nilai: 1 } })).rejects.toThrow("Maklum balas hanya");
+  });
+  it("same answer format for every provider, with a template for audits", async () => {
+    const a = LocalApi.createLocalApi({ store, version: "0.1.3", clock, secrets: async () => ({ gemini: true }) });
+    const d = await a("chat", { method: "POST", body: { roomId: "utama", text: "tolong audit website aku" } });
+    expect(d.context.system).toContain("Format jawapan");
+    expect(d.context.system).toContain("Templat audit");
+  });
+});

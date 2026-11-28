@@ -42,7 +42,7 @@ describe("AI providers (phase 5.1)", () => {
   });
 
   it("keeps the same ids as the Kotlin providers", () => {
-    expect(Ai.IDS).toEqual(["gemini", "claude", "openai"]);
+    expect(Ai.IDS).toEqual(["gemini", "claude", "openai", "serasi"]); // Providers.ALL in core/Ai.kt (serasi: Phase 7.5)
   });
 });
 

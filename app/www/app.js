@@ -21,6 +21,7 @@ function h(tag, attrs = {}, ...kids) {
 const ICON = window.Icons;
 
 const A = {
+  mod: { fikir: false, web: false }, // Phase 7.5: switches for the next message
   boot: null,
   today: null,
   room: null,
@@ -310,7 +311,17 @@ async function renderChat(view, roomId, opts = {}) {
   if (!opts.embedded) {
     paintRoomStrip();
     const ask = (t) => () => { if (A.room) sendMessage(A.room, t); };
+    // Phase 7.5: two switches for the next message: Mod Fikir dalam (stronger model) and web search with sources.
+    const modBtn = (key, label, title) => h("button", { class: `mod-chip${A.mod[key] ? " hidup" : ""}`, "data-mod": key, title, "aria-pressed": String(!!A.mod[key]), onclick: (e) => {
+      A.mod[key] = !A.mod[key];
+      if (key === "web" && A.mod.web) A.mod.fikir = false;
+      if (key === "fikir" && A.mod.fikir) A.mod.web = false;
+      document.querySelectorAll(".mod-chip").forEach((b) => { b.classList.toggle("hidup", !!A.mod[b.dataset.mod]); b.setAttribute("aria-pressed", String(!!A.mod[b.dataset.mod])); });
+      buzz(6);
+    } }, label);
     view.append(h("div", { class: "cadangan", "aria-label": "Cadangan" },
+      modBtn("fikir", "🧠 Fikir dalam", "Guna model yang lebih kuat untuk mesej seterusnya"),
+      modBtn("web", "🌐 Cari web", "Cari di web dengan sumber untuk mesej seterusnya"),
       ...[["Waktu solat", "waktu solat"], ["Jadual esok", "jadual esok"], ["Belanja hari ni", "belanja hari ni"], ["Apa kau boleh buat?", "tolong"]]
         .map(([label, t]) => h("button", { onclick: ask(t) }, label))));
     // "↓" back to the newest message after scrolling up.
@@ -441,6 +452,8 @@ function msgEl(m, fresh = false) {
   if (m.saved) meta.push(`${m.saved} disimpan ke Catatan`);
   if (m.proactive) meta.push("Asbab mulakan");
   if (m.stopped) meta.push("dihentikan");
+  if (m.fikir) meta.push("fikir dalam");
+  if (m.tokens) meta.push(`~${Cost.fmtTok(m.tokens.i + m.tokens.o)} token`);
   const isi = h("div", { class: "isi-msg" });
   paintText(isi, m);
   const el = h("div", { class: `msg ${m.role === "user" ? "user" : "asbab"}${fresh ? (m.role === "user" ? " baru-user" : " baru-asbab") : ""}` },
@@ -449,6 +462,8 @@ function msgEl(m, fresh = false) {
     m.text ? isi : null,
     ...(m.charts || []).map(chartEl),
     m.note ? h("div", { class: "nota-msg" }, m.note) : null,
+    m.sources && m.sources.length ? h("div", { class: "sumber" }, h("span", { class: "kecil" }, "Sumber:"),
+      ...m.sources.map((x, i) => h("a", { href: "#", "data-url": x.url, title: x.url }, `${i + 1}. ${x.title || x.url.replace(/^https?:\/\//, "").split("/")[0]}`))) : null,
     m.blocks ? h("div", { class: "nota-msg" }, `Susunan Kerja: ${m.blocks.map((b) => Projects.BLOCKS[b] || b).join(", ")}`) : null,
     m.intake && window.ProjectUI ? ProjectUI.intakeCard(m) : null,
     m.tangkap ? tangkapCard(m) : null,
@@ -469,6 +484,18 @@ function msgEl(m, fresh = false) {
     } }, "Batal") : null,
   ].filter(Boolean);
   if (acts.length) el.append(h("div", { class: "msg-pautan" }, ...acts));
+  // Phase 7.5: 👍 / 👎 and "Betulkan jawapan" on second-brain answers in Amin's own conversations.
+  if (m.role === "asbab" && m.ai && !m.proactive && !m.tangkap && m.id) {
+    const fb = (nilai, betul) => api("maklum-balas", { method: "POST", body: { roomId: A.room, msgId: m.id, nilai, betul } }).then((r) => { Object.assign(m, r.message); el.replaceWith(msgEl(m)); toast(betul ? "Pembetulan disimpan untuk Akademi Asbab" : "Terima kasih"); }).catch((e) => toast(e.message));
+    el.append(h("div", { class: "maklum-balas" },
+      h("button", { class: m.nilai === 1 ? "pilih" : "", "aria-label": "Jawapan bagus", onclick: () => fb(1) }, "👍"),
+      h("button", { class: m.nilai === -1 ? "pilih" : "", "aria-label": "Jawapan kurang baik", onclick: () => fb(-1) }, "👎"),
+      h("button", { class: m.dibetulkan ? "pilih" : "", onclick: () => {
+        const ta = h("textarea", { rows: 5, placeholder: "Tulis jawapan yang betul" }, m.dibetulkan || "");
+        const s = sheet("Betulkan jawapan", { sub: "Disimpan sebagai data latihan peribadi (perbualan kau sahaja)" }, ta,
+          h("button", { class: "btn utama", style: { width: "100%", marginTop: "10px" }, onclick: () => { if (!ta.value.trim()) return; s.close(); fb(m.nilai || -1, ta.value.trim()); } }, "Simpan"));
+      } }, "Betulkan")));
+  }
   if (m.batal) el.append(h("div", { class: "nota-msg" }, "Rekod dibatalkan."));
   longPress(el, () => msgMenu(m));
   if (fresh && m.role !== "user" && !document.body.classList.contains("ringan")) setTimeout(() => Scene.fireflies(el, 12), 30);
@@ -689,7 +716,12 @@ function composer(roomId, onSend) {
   // A normal <textarea> with every keyboard helper on (see capacitor.config.json for why suggestions were missing).
   const ta = h("textarea", { rows: 1, placeholder: "Cakap dengan Asbab…", "aria-label": "Mesej", spellcheck: "true", autocorrect: "on", autocapitalize: "sentences", autocomplete: "on", enterkeyhint: "enter", onkeydown: (e) => {
     if (e.key === "Enter" && !e.shiftKey && innerWidth > 700) { e.preventDefault(); send(); }
-  }, oninput: () => { grow(); localStorage.setItem(draftKey, ta.value); state(); } });
+  }, oninput: () => {
+    grow(); localStorage.setItem(draftKey, ta.value); state();
+    // Heavy work (audit, analysis, assignment) is better with Mod Fikir dalam: the switch glows as a hint.
+    const heavy = /\b(audit|analisis|analisa|assignment|tugasan|esei|essay|laporan|kaji|bandingkan)\b/i.test(ta.value);
+    document.querySelector('.mod-chip[data-mod="fikir"]')?.classList.toggle("cadang", heavy && !A.mod.fikir);
+  } });
   ta.value = localStorage.getItem(draftKey) || "";
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(140, ta.scrollHeight) + "px"; layoutChat(); };
   const tray = h("div", { class: "lampiran-tray" });
@@ -877,12 +909,25 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
       if (!plan && media.length) plan = planParts(atts, room);
       let answer;
       const steps = [];
+      let usedFikir = false;
       try {
         // Phase 7.3: the main chat may read Asbab with tools. Each step is shown while it runs.
         let ctx = { ...d.context }, parts = plan?.parts, callId = id;
-        for (let step = 0; ; step++) {
+        const mod = { ...A.mod };
+        usedFikir = !!mod.fikir;
+        A.mod.fikir = false; A.mod.web = false;
+        document.querySelectorAll(".mod-chip").forEach((b) => b.classList.remove("hidup", "cadang"));
+        if (mod.web) {
+          // Web search with sources (provider's own search feature; one answer, not streamed).
+          const stepEl = h("div", { class: "langkah-alat jalan" }, "🌐 Mencari di web…");
+          big.remove(); box?.append(stepEl); toBottom();
+          try { answer = await Native.aiSearch({ system: ctx.system, prompt: ctx.prompt, prefer: d.prefer }); }
+          finally { stepEl.remove(); }
+          steps.push({ label: "🌐 Carian web", ringkas: `${(answer.sources || []).length} sumber` });
+        }
+        for (let step = 0; !mod.web; step++) {
           started = false;
-          answer = await thinkFull({ ...ctx, role: d.role || "chat", prefer: plan?.prefer || d.prefer, parts, id: callId }, (t) => {
+          answer = await thinkFull({ ...ctx, role: mod.fikir ? "fikir" : d.role || "chat", maxTokens: mod.fikir ? 4000 : undefined, prefer: plan?.prefer || d.prefer, parts, id: callId }, (t) => {
             partial = t;
             const shown = t.replace(/<<[A-Z]+>>[^\n]*/g, "").split("<<")[0].trim();
             if (!shown) return;
@@ -927,7 +972,7 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
       big.remove();
       if (!answer.text) { live.remove(); toast("Dihentikan."); return; }
       const note = [plan?.note && !answer.note ? plan.note : "", answer.note || ""].filter(Boolean).join(" ");
-      const fin = await api("chat/finish", { method: "POST", body: { roomId, text: answer.text, provider: answer.provider, fallback: answer.fallback, note, stopped, steps } });
+      const fin = await api("chat/finish", { method: "POST", body: { roomId, text: answer.text, provider: answer.provider, fallback: answer.fallback, note, stopped, steps, sources: answer.sources, tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, fikir: usedFikir } });
       live.remove();
       appendMsg(box, fin.message, true);
       A.boot.usage = fin.usage || A.boot.usage;
