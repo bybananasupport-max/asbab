@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as T from "../../.github/tukang/core.mjs";
-import { pickModel } from "../../.github/tukang/agents/gemini.mjs";
+import { pickModel, chain, withFallback, create } from "../../.github/tukang/agents/gemini.mjs";
 
 describe("tukang agent (Phase 7.2, option C)", () => {
   it("never touches forbidden files, .github, or paths outside the repo", () => {
@@ -33,8 +33,73 @@ describe("tukang agent (Phase 7.2, option C)", () => {
     expect(rep).toContain("Cuba ubah fail dilarang: CLAUDE.md");
     expect(T.costMarker({ i: 10, o: 5 }, "gemini-x")).toBe('<!-- asbab-kos {"i":10,"o":5,"model":"gemini-x"} -->');
   });
-  it("chooses the newest stable Gemini pro model", () => {
-    expect(pickModel(["models/gemini-2.5-flash", "models/gemini-3-pro", "models/gemini-3.5-pro-preview", "models/gemini-2.5-pro"])).toBe("gemini-3-pro");
-    expect(pickModel(["models/gemini-3-flash"])).toBe("gemini-3-flash");
+  const NAMES = ["models/gemini-2.5-flash", "models/gemini-3-pro", "models/gemini-3.5-pro-preview", "models/gemini-2.5-pro",
+    "models/gemini-3-flash", "models/gemini-3.5-flash-preview", "models/gemini-2.5-flash-lite", "models/gemini-3-flash-lite"];
+  const busyErr = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+  it("defaults to the newest stable Flash model, never Pro or preview", () => {
+    expect(pickModel(NAMES)).toBe("gemini-3-flash");
+    expect(pickModel(["models/gemini-3-pro", "models/gemini-3-flash-lite"])).toBe("gemini-3-flash-lite");
+    expect(pickModel(["models/gemini-3-pro"])).toBe(null);
+  });
+
+  it("falls back Pro -> Flash -> Flash-Lite, and Flash -> Flash-Lite", () => {
+    expect(chain("gemini-3-pro", NAMES)).toEqual(["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite"]);
+    expect(chain("gemini-3-flash", NAMES)).toEqual(["gemini-3-flash", "gemini-3-flash-lite"]);
+    expect(chain("gemini-3-flash-lite", NAMES)).toEqual(["gemini-3-flash-lite"]);
+  });
+
+  it("retries a busy model 3 times with growing waits, then the next model", async () => {
+    const calls = [], waits = [];
+    const r = await withFallback(["gemini-3-flash", "gemini-3-flash-lite"], async (m) => { calls.push(m); if (m === "gemini-3-flash") throw busyErr(503); return "ok"; },
+      { sleep: async (ms) => waits.push(ms) });
+    expect(r).toEqual({ value: "ok", model: "gemini-3-flash-lite", switches: ["gemini-3-flash sibuk (HTTP 503)"] });
+    expect(calls).toEqual(["gemini-3-flash", "gemini-3-flash", "gemini-3-flash", "gemini-3-flash", "gemini-3-flash-lite"]);
+    expect(waits).toEqual([10000, 20000, 40000]);
+  });
+
+  it("a busy Pro model set in GEMINI_MODEL goes to Flash, then Flash-Lite, before failing", async () => {
+    const calls = [];
+    const busy = new Set(["gemini-3-pro", "gemini-3-flash"]);
+    const r = await withFallback(chain("gemini-3-pro", NAMES), async (m) => { calls.push(m); if (busy.has(m)) throw busyErr(m === "gemini-3-pro" ? 429 : 503); return m; }, { sleep: async () => {} });
+    expect(r.model).toBe("gemini-3-flash-lite");
+    expect(r.switches).toEqual(["gemini-3-pro sibuk (HTTP 429)", "gemini-3-flash sibuk (HTTP 503)"]);
+    expect(calls.filter((m) => m === "gemini-3-pro")).toHaveLength(4);
+    expect(calls.filter((m) => m === "gemini-3-flash")).toHaveLength(4);
+
+    busy.add("gemini-3-flash-lite");
+    const err = await withFallback(chain("gemini-3-pro", NAMES), async (m) => { if (busy.has(m)) throw busyErr(503); }, { sleep: async () => {} }).catch((e) => e);
+    expect(err.status).toBe(503);
+    expect(err.switches).toHaveLength(3);
+    expect(err.message).toContain("semua model");
+  });
+
+  it("does not retry other errors", async () => {
+    let n = 0;
+    const err = await withFallback(["gemini-3-flash", "gemini-3-flash-lite"], async () => { n++; throw busyErr(400); }, { sleep: async () => {} }).catch((e) => e);
+    expect(err.status).toBe(400);
+    expect(n).toBe(1);
+  });
+
+  it("the agent reports which models answered, for the issue", async () => {
+    const list = { models: NAMES.map((name) => ({ name, supportedGenerationMethods: ["generateContent"] })) };
+    const fetchFn = async (url) => {
+      const res = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+      if (url.endsWith("pageSize=1000")) return res(200, list);
+      if (url.includes("gemini-3-pro:")) return res(503, { error: { code: 503, status: "UNAVAILABLE" } });
+      return res(200, { candidates: [{ content: { parts: [{ text: "siap" }] } }], usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2 } });
+    };
+    const agent = create({ GEMINI_API_KEY: "x", GEMINI_MODEL: "gemini-3-pro" }, { fetchFn, sleep: async () => {} });
+    const out = await agent.ask({ system: "s", prompt: "p" });
+    expect(out).toEqual({ text: "siap", i: 5, o: 2 });
+    expect(agent.report.main).toBe("gemini-3-pro");
+    expect([...agent.report.used]).toEqual(["gemini-3-flash"]);
+    const line = T.modelLine(agent.report);
+    expect(line).toContain("**Model:** gemini-3-pro (tidak menjawab)");
+    expect(line).toContain("**Model sandaran yang digunakan:** gemini-3-flash");
+    expect(line).toContain("gemini-3-pro sibuk (HTTP 503)");
+    expect(T.successComment("u", "s", 1, { i: 1, o: 1 }, agent.report)).toContain("gemini-3-flash");
+    expect(T.failureReport([{ noFiles: true }], agent.report)).toContain("**Model:** gemini-3-pro");
+    expect(T.modelLine({ main: "gemini-3-flash", used: new Set(["gemini-3-flash"]), switches: [] })).toBe("**Model:** gemini-3-flash");
   });
 });

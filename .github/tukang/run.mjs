@@ -20,6 +20,7 @@ const gh = async (method, path, body) => {
   if (!r.ok) throw new Error(`GitHub ${method} ${path}: ${r.status} ${text.slice(0, 300)}`);
   return text ? JSON.parse(text) : null;
 };
+let agentRef = null;
 const comment = (body) => gh("POST", `/repos/${repo}/issues/${issueNo}/comments`, { body });
 
 async function main() {
@@ -28,7 +29,9 @@ async function main() {
   if (!req.id || !core.Upgrade.safeBranch(req.branch)) { await comment("🤖 Tukang Asbab: issue ini bukan permintaan Asbab yang sah (tiada nombor permintaan atau branch)."); return; }
   const fix = core.parseFix(env.FIX_TEXT || "");
   const agent = pick(env.TUKANG_EJEN || "gemini", env);
+  agentRef = agent;
   const model = await agent.model();
+  const info = () => agent.report || { main: model, used: [model], switches: [] };
 
   // Work on the request's own branch; continue it when fixing.
   sh("git config user.name 'Tukang Asbab'"); sh("git config user.email 'tukang-asbab@users.noreply.github.com'");
@@ -74,27 +77,28 @@ async function main() {
 
   if (!rounds.some((r) => r.ok)) {
     sh("git reset --hard && git clean -fd -e node_modules");
-    await comment(core.failureReport(rounds));
+    await comment(core.failureReport(rounds, info()));
     await gh("POST", `/repos/${repo}/issues/${issueNo}/labels`, { labels: ["tukang-gagal"] }).catch(() => {});
     return;
   }
 
   const changed = [...new Set(rounds.flatMap((r) => r.changed))];
   sh(`git add -- ${changed.map((p) => JSON.stringify(p)).join(" ")}`);
-  sh(`git commit -m ${JSON.stringify(`Asbab: ${summary || issue.title}\n\nPermintaan Asbab #${req.id} (issue #${issueNo}), tukang ${agent.name} (${model}).`)}`);
+  sh(`git commit -m ${JSON.stringify(`Asbab: ${summary || issue.title}\n\nPermintaan Asbab #${req.id} (issue #${issueNo}), tukang ${agent.name} (${core.modelsText(info(), model)}).`)}`);
   sh(`git push origin HEAD:refs/heads/${req.branch}`);
   const owner = repo.split("/")[0];
   let pr = (await gh("GET", `/repos/${repo}/pulls?state=open&head=${encodeURIComponent(`${owner}:${req.branch}`)}`))[0];
-  const body = `${summary}\n\nRisiko: **${req.risk}**. Tukang: ${agent.name} (${model}), ${rounds.length} pusingan.\n\nCloses #${issueNo}\n\n(Permintaan Asbab #${req.id})\n${core.costMarker(usage, model)}`;
+  const body = `${summary}\n\nRisiko: **${req.risk}**. Tukang: ${agent.name} (${core.modelsText(info(), model)}), ${rounds.length} pusingan.${info().switches?.length ? ` Pertukaran: ${info().switches.join("; ")}.` : ""}\n\nCloses #${issueNo}\n\n(Permintaan Asbab #${req.id})\n${core.costMarker(usage, core.modelsText(info(), model))}`;
   if (!pr) pr = await gh("POST", `/repos/${repo}/pulls`, { head: req.branch, base: "main", title: `Asbab: ${issue.title.replace(/^Asbab:\s*/, "")}`, body });
   else await gh("PATCH", `/repos/${repo}/pulls/${pr.number}`, { body });
   // Pull requests opened by this workflow do not start other workflows, so start the test APK build directly.
   await gh("POST", `/repos/${repo}/actions/workflows/android.yml/dispatches`, { ref: req.branch, inputs: { pr: String(pr.number) } });
-  await comment(core.successComment(pr.html_url, summary, rounds.length, usage));
+  await comment(core.successComment(pr.html_url, summary, rounds.length, usage, info()));
 }
 
 main().catch(async (e) => {
   console.error(e);
-  try { await comment(`🤖 Tukang Asbab terhenti kerana ralat: ${String(e.message || e).slice(0, 800)}\n\nTiada apa yang ditulis ke main.`); } catch { /* nothing more to do */ }
+  const models = core.modelLine(agentRef?.report);
+  try { await comment(`🤖 Tukang Asbab terhenti kerana ralat: ${String(e.message || e).slice(0, 800)}\n\n${models ? `${models}\n\n` : ""}Tiada apa yang ditulis ke main.`); } catch { /* nothing more to do */ }
   process.exit(1);
 });

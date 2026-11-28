@@ -134,6 +134,77 @@ private fun genericError(label: String, status: Int, msg: String): AiError {
     }
 }
 
+/**
+ * Gemini busy (503 "high demand") or rate limited (429): wait a little longer each time and try again, then move
+ * down to a lighter model: Pro -> Flash -> Flash-Lite (Flash -> Flash-Lite). Pure logic, unit tested.
+ */
+object GeminiRetry {
+    /** Statuses worth retrying: rate limit and the server being busy or briefly broken. */
+    val BUSY = setOf(429, 500, 502, 503, 504)
+    /** Waits before each retry in the app (Amin is waiting on screen): 3 retries. */
+    val APP_DELAYS_MS = listOf(2_000L, 4_000L, 8_000L)
+
+    private val SKIP = Regex("(image|tts|audio|live|embed|vision|aqa|learnlm|robotics|computer|native)", RegexOption.IGNORE_CASE)
+    private fun stable(m: String) = !m.contains("preview") && !m.contains("exp") && !m.contains("latest") && !SKIP.containsMatchIn(m)
+
+    /** 0 = Pro (or anything else), 1 = Flash, 2 = Flash-Lite. Fallbacks only go to a lighter tier. */
+    fun tier(model: String): Int = when {
+        model.contains("flash-lite") -> 2
+        model.contains("flash") -> 1
+        else -> 0
+    }
+
+    /** Models to try in order: the chosen one, then the newest stable Flash and Flash-Lite that are lighter. */
+    fun chain(model: String, models: List<String>): List<String> {
+        val names = models.map { it.removePrefix("models/") }.filter { it.startsWith("gemini") && stable(it) }
+        val flash = names.filter { tier(it) == 1 }.sortedWith(newestFirst).firstOrNull()
+        val lite = names.filter { tier(it) == 2 }.sortedWith(newestFirst).firstOrNull()
+        val t = tier(model)
+        return (listOf(model) + listOfNotNull(flash?.takeIf { t < 1 }, lite?.takeIf { t < 2 })).distinct()
+    }
+
+    data class Result<T>(val value: T, val model: String, val switches: List<String>)
+
+    /**
+     * Calls [call] with [first]; on a busy status retries after each delay, then tries each model from
+     * [fallbacks] (asked only when needed) the same way. [statusOf] gives the HTTP status of a failure (null when
+     * it is not an HTTP failure). [canRetry] false (text already shown, or "Berhenti" pressed) stops retrying.
+     * Other errors are thrown at once; when every model stays busy, the last error is thrown.
+     */
+    fun <T> run(
+        first: String, fallbacks: () -> List<String>, delays: List<Long>, sleep: (Long) -> Unit,
+        statusOf: (Throwable) -> Int?, canRetry: () -> Boolean = { true }, call: (String) -> T,
+    ): Result<T> {
+        val models = mutableListOf(first)
+        val switches = mutableListOf<String>()
+        var last: Throwable? = null
+        var i = 0
+        while (i < models.size) {
+            val m = models[i]
+            var attempt = 0
+            while (true) {
+                try {
+                    return Result(call(m), m, switches)
+                } catch (e: Throwable) {
+                    val s = statusOf(e)
+                    if (s == null || s !in BUSY || !canRetry()) throw e
+                    last = e
+                    if (attempt < delays.size) { sleep(delays[attempt]); attempt++; continue }
+                    switches += "$m sibuk (HTTP $s)"
+                    break
+                }
+            }
+            if (i == 0) models += try { fallbacks().filter { it !in models } } catch (e: Exception) { emptyList() }
+            i++
+        }
+        throw last ?: IllegalStateException("no model")
+    }
+
+    /** Plain-Malay note for the chat when a lighter model answered. */
+    fun note(switches: List<String>, used: String): String =
+        if (switches.isEmpty()) "" else "Gemini ${switches.joinToString(", ")}, jadi jawapan ini guna $used."
+}
+
 /* ---------- Gemini (Google AI Studio API) ---------- */
 
 object GeminiSpec : ProviderSpec {
@@ -222,6 +293,8 @@ object GeminiSpec : ProviderSpec {
         return when {
             m.contains("api key not valid") || m.contains("api_key_invalid") ->
                 AiError("Gemini: key salah. Salin semula key dari aistudio.google.com.", status, false)
+            status in GeminiRetry.BUSY && status != 429 ->
+                AiError("Gemini: sedang sibuk (permintaan tinggi, HTTP $status). Cuba sebentar lagi.", status, true)
             status == 429 || m.contains("resource_exhausted") || m.contains("quota") ->
                 AiError("Gemini: kuota habis (tier percuma ada had sehari). Cuba lagi esok atau guna penyedia lain.", 429, true)
             m.contains("location") && m.contains("not supported") ->

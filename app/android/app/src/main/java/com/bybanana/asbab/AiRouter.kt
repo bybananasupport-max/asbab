@@ -3,6 +3,8 @@ package com.bybanana.asbab
 import android.content.Context
 import com.bybanana.asbab.core.AiConfig
 import com.bybanana.asbab.core.AiError
+import com.bybanana.asbab.core.GeminiRetry
+import com.bybanana.asbab.core.GeminiSpec
 import com.bybanana.asbab.core.Part
 import com.bybanana.asbab.core.HttpCall
 import com.bybanana.asbab.core.ProviderSpec
@@ -191,6 +193,31 @@ object AiRouter {
     fun hasKey(context: Context, id: String) = SecretStore.has(context, id)
 
     /** Message shown when nothing worked; the own brain answers instead. */
+    // Gemini model list, fetched only when a model is busy and a lighter one is needed (kept for 6 hours).
+    @Volatile private var geminiModels: Pair<Long, List<String>>? = null
+
+    private fun geminiModels(spec: ProviderSpec, key: String): List<String> {
+        val now = System.currentTimeMillis()
+        geminiModels?.let { (at, list) -> if (now - at < 6 * 3_600_000L && list.isNotEmpty()) return list }
+        return AiClient.listModels(spec, key).also { geminiModels = now to it }
+    }
+
+    /**
+     * One provider call. For Gemini: when busy (503) or rate limited (429), wait and retry 3 times, then try a
+     * lighter model (Pro -> Flash -> Flash-Lite). Other providers: a single call, as before.
+     */
+    private fun <T> retrying(spec: ProviderSpec, key: String, model: String, canRetry: () -> Boolean, call: (String) -> T): GeminiRetry.Result<T> =
+        if (spec !is GeminiSpec) GeminiRetry.Result(call(model), model, emptyList())
+        else GeminiRetry.run(
+            first = model,
+            fallbacks = { GeminiRetry.chain(model, geminiModels(spec, key)).drop(1) },
+            delays = GeminiRetry.APP_DELAYS_MS,
+            sleep = { Thread.sleep(it) },
+            statusOf = { (it as? AiFailure)?.error?.status },
+            canRetry = canRetry,
+            call = call,
+        )
+
     fun allFailedMessage(failures: List<String>): String =
         if (failures.isEmpty()) "Tiada otak kedua yang hidup dan ada key sekarang (atau had harian semua penyedia dah habis). Aku jawab dari catatan aku sendiri."
         else "Semua otak kedua tak dapat dihubungi sekarang (${failures.joinToString("; ")}). Aku jawab dari catatan aku sendiri."
@@ -220,13 +247,21 @@ object AiRouter {
             if (model.isBlank()) { failures += "${spec.label}: model belum dipilih"; continue }
             try {
                 onText?.invoke("")
-                val text = if (onText != null) AiClient.stream(spec, key, model, system, prompt, maxTokens, onText, parts, stopped)
-                else AiClient.complete(spec, key, model, system, prompt, maxTokens, parts = parts)
+                // Retry only while nothing has been shown yet, so a sentence never appears twice.
+                val shown = java.util.concurrent.atomic.AtomicBoolean(false)
+                val onShown: ((String) -> Unit)? = onText?.let { f -> { t: String -> if (t.isNotEmpty()) shown.set(true); f(t) } }
+                val r = retrying(spec, key, model, { !shown.get() && !stopped() }) { m ->
+                    if (onShown != null) AiClient.stream(spec, key, m, system, prompt, maxTokens, onShown, parts, stopped)
+                    else AiClient.complete(spec, key, m, system, prompt, maxTokens, parts = parts)
+                }
                 repo.bumpUsage(id)
                 val used = AiClient.lastUsage.get() ?: intArrayOf(0, 0)
                 record(context, id, spec.label)
-                val note = switchedFrom?.let { from -> "${Providers.byId(from)?.label ?: from} tak dapat membaca lampiran ini, jadi ${spec.label} digunakan." } ?: ""
-                return Answer(text, id, spec.label, model, i > 0 || switchedFrom != null, failures, note, used[0], used[1])
+                val note = listOfNotNull(
+                    switchedFrom?.let { from -> "${Providers.byId(from)?.label ?: from} tak dapat membaca lampiran ini, jadi ${spec.label} digunakan." },
+                    GeminiRetry.note(r.switches, r.model).ifBlank { null },
+                ).joinToString(" ")
+                return Answer(r.value, id, spec.label, r.model, i > 0 || switchedFrom != null || r.switches.isNotEmpty(), failures, note, used[0], used[1])
             } catch (e: AiFailure) {
                 failures += e.error.message + if (e.error.detail.isNotBlank()) " [${e.error.detail}]" else ""
             } catch (e: Exception) {
@@ -248,11 +283,12 @@ object AiRouter {
             val model = cfg.providers[id]?.model("chat").orEmpty()
             if (model.isBlank() || spec.searchCall(key, model, system, prompt, maxTokens) == null) continue
             try {
-                val (text, src) = AiClient.search(spec, key, model, system, prompt, maxTokens)
+                val r = retrying(spec, key, model, { true }) { m -> AiClient.search(spec, key, m, system, prompt, maxTokens) }
+                val (text, src) = r.value
                 repo.bumpUsage(id)
                 val used = AiClient.lastUsage.get() ?: intArrayOf(0, 0)
                 record(context, id, spec.label)
-                return Answer(text, id, spec.label, model, i > 0, failures, "", used[0], used[1], src)
+                return Answer(text, id, spec.label, r.model, i > 0 || r.switches.isNotEmpty(), failures, GeminiRetry.note(r.switches, r.model), used[0], used[1], src)
             } catch (e: AiFailure) {
                 failures += e.error.message
             } catch (e: Exception) {
