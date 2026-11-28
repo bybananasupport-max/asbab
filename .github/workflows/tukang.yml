@@ -1,0 +1,69 @@
+# Tukang Asbab: the builder agent for Asbab's self-upgrades (Phase 7.2, option C).
+# - Started by an issue labelled "asbab-tukang" that Asbab opens, or a "/tukang pembetulan" comment on it.
+# - Only the repository owner can start it (the token Asbab uses belongs to the owner).
+# - Works on the request's own asbab/minta-* branch and opens a pull request. Never commits to main.
+# - Loops up to 3 rounds: plan, change code, build and test, read errors and fix. Then a PR, or a report in the issue.
+# - The agent is a plug-in (.github/tukang/agents); TUKANG_EJEN chooses it (default: gemini).
+name: Tukang Asbab
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Nombor issue permintaan Asbab"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: tukang-${{ github.event.issue.number || github.event.inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  tukang:
+    if: >-
+      github.actor == github.repository_owner && (
+        (github.event_name == 'issues' && github.event.label.name == 'asbab-tukang') ||
+        (github.event_name == 'issue_comment' && !github.event.issue.pull_request && startsWith(github.event.comment.body, '/tukang') && contains(github.event.issue.labels.*.name, 'asbab-tukang')) ||
+        github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install
+        working-directory: app
+        run: npm ci
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tukang bekerja
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          TUKANG_EJEN: ${{ vars.TUKANG_EJEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue }}
+          FIX_TEXT: ${{ github.event.comment.body }}
+        run: node .github/tukang/run.mjs
