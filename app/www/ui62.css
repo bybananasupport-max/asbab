@@ -551,3 +551,16 @@ body.seg-sembang.papan-kekunci main#view { padding-bottom: calc(var(--kb, 0px) +
 .log-ralat { max-height: 180px; overflow: auto; font-size: .7rem; white-space: pre-wrap; background: var(--kad); border: 1px solid var(--garis); border-radius: 10px; padding: 8px; }
 .pra-shot { max-width: 100%; max-height: 220px; border-radius: 10px; border: 1px solid var(--garis); margin-top: 6px; }
 .kanvas-bulat { width: 100%; height: auto; border-radius: 10px; touch-action: none; border: 1px solid var(--garis); }
+
+/* Phase 7.2: roles on the request card, reviewer verdict */
+.peranan-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; margin: 8px 0 2px; }
+.peranan-list > div { display: grid; gap: 1px; padding: 6px 8px; border-radius: 10px; background: var(--kad); border: 1px solid var(--garis); min-width: 0; }
+.peranan-list strong { font-size: .8rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peranan-list .kecil { font-size: .68rem; }
+.semakan { display: grid; gap: 4px; margin: 8px 0 2px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--garis); }
+.semakan.setuju { border-color: color-mix(in srgb, var(--aksen) 50%, transparent); }
+.semakan.isu { border-color: rgba(240,122,114,.5); }
+.semakan ul { margin: 0; padding-left: 1.2em; }
+.semakan > .cip { justify-self: start; }
+.semakan label { display: flex; align-items: center; gap: 8px; }
+.semakan input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; margin: 0; accent-color: var(--aksen); flex: none; }

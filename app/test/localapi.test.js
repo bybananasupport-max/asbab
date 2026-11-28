@@ -405,6 +405,9 @@ describe("upgrade requests (Phase 7.2)", () => {
     // Medium risk: must try the test version first.
     await expect(a(`minta/asbab/${r.id}/lulus`, { method: "POST" })).rejects.toThrow("Cuba versi ujian");
     await a(`minta/asbab/${r.id}`, { method: "PATCH", body: { tested: true } });
+    // Medium risk: the reviewer (Penyemak) checks the change against the spec first.
+    await expect(a(`minta/asbab/${r.id}/lulus`, { method: "POST" })).rejects.toThrow("Penyemak");
+    await a(`minta/asbab/${r.id}/semakan`, { method: "POST", body: { lulus: true, ringkasan: "Sepadan dengan spesifikasi", oleh: "claude", i: 900, o: 120 } });
     const done = (await a(`minta/asbab/${r.id}/lulus`, { method: "POST" })).request;
     expect(done.stage).toBe("dipasang");
     expect(gh.repo.merged).toEqual([1]);
@@ -435,6 +438,7 @@ describe("upgrade requests (Phase 7.2)", () => {
     gh.repo.releases.push({ prerelease: true, tag_name: "v0.1.31-ujian", body: "PR #1", assets: [{ name: "a.apk", url: "u" }] });
     await a(`minta/asbab/${r.id}/semak`, { method: "POST" });
     await a(`minta/asbab/${r.id}`, { method: "PATCH", body: { tested: true } });
+    await a(`minta/asbab/${r.id}/semakan`, { method: "POST", body: { lulus: true, oleh: "claude" } });
     await expect(a(`minta/asbab/${r.id}/lulus`, { method: "POST" })).rejects.toThrow("senarai semak");
     await a(`minta/asbab/${r.id}`, { method: "PATCH", body: { checklist: r.checklist.map(() => ({ done: true })) } });
     expect((await a(`minta/asbab/${r.id}/lulus`, { method: "POST" })).request.stage).toBe("dipasang");
@@ -443,11 +447,14 @@ describe("upgrade requests (Phase 7.2)", () => {
   it("Gemini agent: Asbab opens an issue with the full instructions", async () => {
     const { a, gh } = setup();
     await a("bootstrap");
-    await a("projects/asbab", { method: "PATCH", body: { agent: "gemini" } });
-    const r = (await a("minta/asbab", { method: "POST", body: { text: "satu", specRaw: spec } })).request;
+    const r = (await a("minta/asbab", { method: "POST", body: { text: "satu", specRaw: spec, oleh: "claude", i: 500, o: 200 } })).request;
+    expect(r).toMatchObject({ agent: "gemini", peranan: { perancang: { oleh: "claude", i: 500, o: 200 } } });
     const t = (await a(`minta/asbab/${r.id}/teruskan`, { method: "POST" })).request;
     expect(t.issue.number).toBe(100);
     expect(gh.repo.issues[0].body).toContain("asbab/minta-");
+    expect(gh.repo.issues[0].labels).toEqual(["asbab-tukang"]); // starts the Tukang workflow
+    await a(`minta/asbab/${r.id}/pembetulan`, { method: "POST", body: { text: "Butang terlalu kecil" } });
+    expect(gh.repo.comments[0]).toEqual({ n: 100, body: "/tukang pembetulan\n\nButang terlalu kecil" });
   });
 
   it("Patah balik rebuilds an older version through the build workflow", async () => {
