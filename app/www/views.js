@@ -989,7 +989,7 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
 
       sambungan: () => sambunganPage(),
 
-      otak: () => h("div", { class: "stack" }, formOf([
+      otak: () => h("div", { class: "stack" }, rolesPanel(s, save), formOf([
         sw("aiEnabled", "Guna otak kedua", s.aiEnabled, "Bila dimatikan, Asbab hanya jawab dari catatan sendiri (mod tanpa AI)."),
         sw("askBeforeAI", "Minta izin sebelum guna otak kedua", s.askBeforeAI),
         h("p", { class: "muted" }, "Penyedia (Gemini, Claude, OpenAI), model, had harian setiap penyedia, peranan Chat/Coding dan susunan sandaran diatur dalam Tetapan > Sambungan dan API."),
@@ -1044,6 +1044,32 @@ Ulang blok FILE untuk setiap fail yang berubah. Tulis kandungan PENUH setiap fai
       },
     };
     page.append(await P[cat]());
+  }
+
+  /* ---------- Phase 7.2: who does what when Asbab upgrades itself ---------- */
+  function rolesPanel(s, save) {
+    const keys = A.boot.aiKeys || {};
+    const peranan = { ...(s.peranan || {}) };
+    const persist = async () => { const ns = await save({ peranan }); Object.assign(s, ns); paint(); };
+    const box = h("div", { class: "panel stack" });
+    const provOpts = (role) => {
+      const cur = Upgrade.roleProvider(role, s, keys);
+      return h("select", { "aria-label": Upgrade.ROLES[role].nama, onchange: async (e) => { peranan[role] = e.target.value; await persist(); } },
+        h("option", { value: "", selected: !peranan[role] }, `Lalai (Claude, kemudian OpenAI)${cur ? ` · kini: ${Ai.byId(cur).label}` : " · tiada key"}`),
+        ...Ai.PROVIDERS.map((p) => h("option", { value: p.id, selected: peranan[role] === p.id }, `${p.label}${keys[p.id] ? "" : " (tiada key)"}`)));
+    };
+    const paint = () => box.replaceChildren(
+      h("h3", {}, "Peranan upgrade Asbab"),
+      h("p", { class: "kecil" }, "Bila kau minta Asbab mengubah dirinya: Perancang tulis spesifikasi, senarai semak dan tahap risiko; Tukang bina; Penyemak semak diff berbanding spesifikasi sebelum butang Lulus aktif (risiko sederhana dan tinggi). Kalau penyedia pilihan tiada key, Asbab guna yang seterusnya."),
+      h("label", { class: "f" }, "Perancang", provOpts("perancang")),
+      h("label", { class: "f" }, "Tukang", h("select", { onchange: async (e) => { peranan.tukang = e.target.value; await persist(); } },
+        ...Object.entries(Upgrade.TUKANG).map(([id, n]) => h("option", { value: id, selected: Upgrade.tukangOf(s) === id }, n)))),
+      h("p", { class: "kecil" }, Upgrade.tukangOf(s) === "gemini"
+        ? "Ejen mini Gemini bekerja dalam GitHub Actions (secret GEMINI_API_KEY dalam repo): baca fail, rancang, ubah kod, bina dan uji, sehingga 3 pusingan. Hasilnya sentiasa pull request; kalau gagal, ia lapor dalam issue."
+        : "AI dalam Asbab menulis perubahan dari telefon menggunakan penyedia Coding."),
+      h("label", { class: "f" }, "Penyemak", provOpts("penyemak")));
+    paint();
+    return box;
   }
 
   // Wallpaper dan rupa (Phase 6, laid out like the preview in 6.2): ready themes, own colours, font,

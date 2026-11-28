@@ -39,13 +39,20 @@ describe("approval (Phase 7.2)", () => {
     expect(U.canApprove({ ...base, risk: "rendah" }).ok).toBe(true);
     expect(U.canApprove({ ...base, risk: "rendah", stage: "dibina" }).ok).toBe(false);
   });
-  it("medium risk: the test APK must be tried", () => {
+  const ok = { lulus: true, ringkasan: "", isu: [] };
+  const bad = { lulus: false, ringkasan: "", isu: ["x"] };
+  it("medium risk: the test APK must be tried and the reviewer must have looked", () => {
     expect(U.canApprove({ ...base, risk: "sederhana" }).ok).toBe(false);
-    expect(U.canApprove({ ...base, risk: "sederhana", tested: true }).ok).toBe(true);
+    expect(U.canApprove({ ...base, risk: "sederhana", tested: true }).why).toContain("Penyemak");
+    expect(U.canApprove({ ...base, risk: "sederhana", tested: true, semakan: ok }).ok).toBe(true);
+    expect(U.canApprove({ ...base, risk: "sederhana", tested: true, semakan: bad }).ok).toBe(false);
+    expect(U.canApprove({ ...base, risk: "sederhana", tested: true, semakan: bad, abaikanSemakan: true }).ok).toBe(true);
   });
-  it("high risk: tried and every checklist item ticked", () => {
-    expect(U.canApprove({ ...base, risk: "tinggi", tested: true }).ok).toBe(false);
-    expect(U.canApprove({ ...base, risk: "tinggi", tested: true, checklist: [{ text: "a", done: true }] }).ok).toBe(true);
+  it("high risk: tried, reviewer agrees, and every checklist item ticked", () => {
+    const done = [{ text: "a", done: true }];
+    expect(U.canApprove({ ...base, risk: "tinggi", tested: true, semakan: ok }).ok).toBe(false);
+    expect(U.canApprove({ ...base, risk: "tinggi", tested: true, checklist: done, semakan: bad, abaikanSemakan: true }).ok).toBe(false);
+    expect(U.canApprove({ ...base, risk: "tinggi", tested: true, checklist: done, semakan: ok }).ok).toBe(true);
   });
   it("high risk always gets the safety checks", () => {
     const list = U.withRiskChecks(["Uji butang"], "tinggi").map((x) => x.text);
@@ -69,5 +76,23 @@ describe("queue and spec (Phase 7.2)", () => {
     expect(t.startsWith("@gemini-cli")).toBe(true);
     expect(t).toContain("asbab/minta-x1");
     expect(t).toContain("Jangan commit terus ke main");
+  });
+});
+
+describe("three roles (Phase 7.2, option C)", () => {
+  it("Perancang and Penyemak: Claude by default, OpenAI when Claude has no key", () => {
+    expect(U.roleProvider("perancang", {}, { claude: true, openai: true })).toBe("claude");
+    expect(U.roleProvider("penyemak", {}, { openai: true, gemini: true })).toBe("openai");
+    expect(U.roleProvider("perancang", { peranan: { perancang: "gemini" } }, { claude: true, gemini: true })).toBe("gemini");
+    expect(U.roleProvider("perancang", { peranan: { perancang: "gemini" } }, { claude: true })).toBe("claude");
+    expect(U.roleProvider("penyemak", {}, {})).toBeNull();
+  });
+  it("Tukang is the Gemini mini agent unless Amin picks the in-app AI", () => {
+    expect(U.tukangOf({})).toBe("gemini");
+    expect(U.tukangOf({ peranan: { tukang: "asbab" } })).toBe("asbab");
+  });
+  it("reads the reviewer's verdict", () => {
+    expect(U.parseReview('Ok.\n<<SEMAKAN>>{"lulus":true,"ringkasan":"Sepadan","isu":[]}')).toEqual({ lulus: true, ringkasan: "Sepadan", isu: [] });
+    expect(U.parseReview("tiada keputusan").lulus).toBe(false);
   });
 });
