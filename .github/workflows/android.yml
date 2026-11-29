@@ -114,10 +114,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish test APK (Asbab upgrade branches only)
+      - name: Publish test APK (Asbab upgrade branches and Claude Code pull requests)
         # Pull requests opened by the tukang workflow do not start this workflow by themselves, so tukang.yml
-        # starts it with the "pr" input instead.
-        if: (github.event_name == 'pull_request' && startsWith(github.head_ref, 'asbab/')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.pr != '' && startsWith(github.ref_name, 'asbab/'))
+        # starts it with the "pr" input instead. Pull requests from claude/ branches in this repo also get a
+        # test release, so Amin has a direct APK link (pre-release only: never the official update).
+        if: >-
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+            (startsWith(github.head_ref, 'asbab/') || startsWith(github.head_ref, 'claude/'))) ||
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.pr != '' && startsWith(github.ref_name, 'asbab/'))
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr }}
