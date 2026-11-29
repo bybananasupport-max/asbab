@@ -152,12 +152,13 @@
 
   // Phase 5.1: several providers. The router in Kotlin picks the provider for the role and falls back.
   // Phase 6.2: parts = attachments [{mime, data (base64), name}]; id lets the "Berhenti" button stop it.
-  async function ai({ role = "chat", system, prompt, maxTokens, prefer = "auto", parts, id }, onText) { // role: chat | coding | fikir
+  // cepat (Phase 7.6): normal chat, Gemini thinks as little as the model allows so the first words come sooner.
+  async function ai({ role = "chat", system, prompt, maxTokens, prefer = "auto", parts, id, cepat = false }, onText) { // role: chat | coding | fikir
     if (!Asbab) throw new Error("Otak kedua hanya berfungsi dalam app Android.");
     id = id || Math.random().toString(36).slice(2);
     const sub = await Asbab.addListener("aiDelta", (e) => { if (e.id === id) onText?.(e.text); });
     try {
-      return await Asbab.aiStream({ id, role, system, prompt, maxTokens, prefer, parts: parts && parts.length ? parts : undefined });
+      return await Asbab.aiStream({ id, role, system, prompt, maxTokens, prefer, cepat, parts: parts && parts.length ? parts : undefined });
     } finally {
       sub.remove();
     }
@@ -171,6 +172,8 @@
   const aiListModels = (provider) => (Asbab ? withLimit(Asbab.aiListModels({ provider }), 40000) : Promise.resolve({ ok: false, detail: "Hanya dalam app Android.", raw: "" }));
   const aiTest = (provider, model) => (Asbab ? withLimit(Asbab.aiTest({ provider, model }), 90000) : Promise.resolve({ ok: false, detail: "Hanya dalam app Android.", raw: "" }));
   const aiUsage = async () => (Asbab ? Asbab.aiUsage() : { count: 0, by: {} });
+  // Phase 7.6: providers that failed in the last minutes (red light; skipped first in Auto).
+  const aiHealth = async () => (Asbab ? Asbab.aiHealth().catch(() => ({})) : {});
 
   const accessStatus = async () => (Asbab ? Asbab.accessStatus() : { browser: true });
   const setPaused = (paused) => Asbab?.setPaused({ paused });
@@ -265,7 +268,7 @@
     pickAudio, soundTest, soundStop, widgetUpdate,
     rememberTheme,
     workSync, checkSites, backupNow, backupStatus, shareFile,
-    ai, aiListModels, aiTest, aiUsage,
+    ai, aiListModels, aiTest, aiUsage, aiHealth,
     github, secretStatus, secretSet, testClaude, testGithub, claude, accessStatus, setPaused, serviceSync, ingestClear,
     isNative, appInfo, openUrl, checkUpdate, releasesUrl: `https://github.com/${REPO}/releases`,
     openStore, prayerTimes, reschedule, status, requestNotifications, openSettings, testBilal, takeRoute, rememberRoute, bubbleSync,

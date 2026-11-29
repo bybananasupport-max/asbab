@@ -156,8 +156,8 @@
     await A.renderChat(view, `p-${p.id}`, {
       embedded: true, into: chatBox,
       onSend: async (text) => {
-        // Asbab sendiri (Phase 7.2): a change request becomes a spec first (nothing runs before Teruskan).
-        if (p.special && Views.CHANGE.test(text)) { Upgrades.newRequest(p, { text }); return true; }
+        // Asbab sendiri (Phase 7.6): the AI in Sembang answers and arranges requests itself (<<MINTA>> card).
+        if (p.special) return false;
         // Other code projects (Phase 5 flow): a change request becomes a proposal, nothing changes before Amin approves.
         if (p.type !== "kod" || !Views.CHANGE.test(text)) return false;
         setSeg("kerja");
@@ -207,17 +207,29 @@
     const blocks = P.cleanBlocks(p.blocks, p.type);
     box.replaceChildren(...nn([h("div", { class: "kepala-kerja" }, h("span", { class: "kecil" }, blocks.map((b) => P.BLOCKS[b]).join(" · ")),
       h("button", { class: "cip", onclick: () => arrangeBlocks(p) }, "Susun"))]));
+    // Every block appears at once with a placeholder; blocks then fill in side by side (a slow GitHub block
+    // no longer holds up the ones after it). Blocks that need GitHub show saved data first (upgradeui.js).
+    const shells = blocks.map((id) => {
+      const el = h("section", { class: `blok blok-${id}` }, h("h3", { class: "tajuk-blok" }, P.BLOCKS[id]), h("div", { class: "isi-blok" }, Upgrades.skeleton(2)));
+      box.append(...nn([el]));
+      return [id, el];
+    });
     const data = { k: null, uptime: [] };
     if (blocks.some((b) => ["minda", "tugasan", "nota", "kuiz", "rakaman"].includes(b)) || p.type === "website" || blocks.includes("graf")) {
       const r = await A.api(`kerja/${p.id}`);
       data.k = r.kerja; data.uptime = r.uptime || [];
     }
-    for (const id of blocks) {
-      const el = h("section", { class: `blok blok-${id}` }, h("h3", { class: "tajuk-blok" }, P.BLOCKS[id]), h("div", { class: "isi-blok" }));
-      box.append(...nn([el]));
-      try { await (BLOCK_RENDER[id] || (() => null))(p, el.querySelector(".isi-blok"), data, ctx, el); }
-      catch (e) { el.querySelector(".isi-blok").append(...nn([h("p", { class: "err" }, e.message)])); }
-    }
+    await Promise.all(shells.map(async ([id, el]) => {
+      const isi = el.querySelector(".isi-blok");
+      const ph = isi.firstChild;
+      const fill = BLOCK_RENDER[id] || (() => null);
+      // The placeholder goes as soon as the block puts its own content in.
+      const watch = new MutationObserver(() => { if (isi.childNodes.length > 1 || !isi.contains(ph)) { ph.remove(); watch.disconnect(); } });
+      watch.observe(isi, { childList: true });
+      try { await fill(p, isi, data, ctx, el); }
+      catch (e) { isi.append(...nn([h("p", { class: "err" }, e.message)])); }
+      finally { watch.disconnect(); ph.remove(); }
+    }));
   }
   const reload = (p) => { if (document.body.classList.contains("seg-kerja")) A.projectSeg?.("kerja", true); };
 
@@ -237,17 +249,21 @@
       if (p.special) return Upgrades.binaanBlock(p, el);
       const repo = (p.repo || "").trim();
       if (!repo) return el.append(...nn([h("p", { class: "kecil" }, "Tetapkan repo GitHub dalam Butiran untuk lihat binaan.")]));
-      const r = await Native.github("GET", `/repos/${repo}/actions/runs?per_page=6`);
-      if (r.status !== 200) return el.append(...nn([h("p", { class: "kecil" }, r.status === 403 || r.status === 404 ? "Token GitHub belum ada kebenaran Actions (baca) untuk repo ini, atau repo tak dijumpai. Tambah dalam tetapan token GitHub." : r.message || `GitHub membalas ${r.status}.`)]));
-      const runs = (r.data?.workflow_runs || []);
-      if (!runs.length) return el.append(...nn([h("p", { class: "kecil" }, "Belum ada binaan.")]));
-      el.append(...nn([h("div", { class: "senarai" }, ...runs.map((x) => {
-        const st = x.status !== "completed" ? ["jalan", "⏳"] : x.conclusion === "success" ? ["ok", "✓"] : ["gagal", "✗"];
-        return h("button", { class: "baris", onclick: () => Native.openUrl(x.html_url) },
-          h("span", { class: `st ${st[0]}` }, st[1]),
-          h("span", { class: "teks" }, h("strong", {}, `${x.name} #${x.run_number}`), h("span", { class: "kecil-baris" }, `${x.display_title || x.head_branch} · ${when(new Date(x.created_at).getTime())}`)),
-          h("span", { class: "kanan" }, "›"));
-      }))]));
+      // Saved runs first, then GitHub in the background.
+      await Upgrades.cachedBlock(el, `binaan:${p.id}`, async () => {
+        const r = await Native.github("GET", `/repos/${repo}/actions/runs?per_page=6`);
+        if (r.status !== 200) throw new Error(r.status === 403 || r.status === 404 ? "Token GitHub belum ada kebenaran Actions (baca) untuk repo ini, atau repo tak dijumpai. Tambah dalam tetapan token GitHub." : r.message || `GitHub membalas ${r.status}.`);
+        return (r.data?.workflow_runs || []).map((x) => ({ url: x.html_url, status: x.status, conclusion: x.conclusion, name: x.name, n: x.run_number, title: x.display_title || x.head_branch, at: new Date(x.created_at).getTime() }));
+      }, (runs) => {
+        if (!runs.length) return el.replaceChildren(...nn([h("p", { class: "kecil" }, "Belum ada binaan.")]));
+        el.replaceChildren(...nn([h("div", { class: "senarai" }, ...runs.map((x) => {
+          const st = x.status !== "completed" ? ["jalan", "⏳"] : x.conclusion === "success" ? ["ok", "✓"] : ["gagal", "✗"];
+          return h("button", { class: "baris", onclick: () => Native.openUrl(x.url) },
+            h("span", { class: `st ${st[0]}` }, st[1]),
+            h("span", { class: "teks" }, h("strong", {}, `${x.name} #${x.n}`), h("span", { class: "kecil-baris" }, `${x.title} · ${when(x.at)}`)),
+            h("span", { class: "kanan" }, "›"));
+        }))]));
+      });
     },
 
     aktiviti: async (p, el) => {

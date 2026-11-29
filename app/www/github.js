@@ -98,7 +98,26 @@
     const releases = (repo) => gh("GET", `/repos/${repo}/releases?per_page=15`);
     const dispatch = (repo, workflow, ref, inputs) => gh("POST", `/repos/${repo}/actions/workflows/${workflow}/dispatches`, { ref, inputs });
 
-    return { tree, read, commit, branch, openPull, pullFor, pull, merge, closePull, comment, issue, runs, releases, dispatch, request: gh };
+    /* ---------- Phase 7.6: start, follow and cancel Tukang (Contents, Issues, Pull requests, Actions only) ---------- */
+    // Adds labels and returns the issue's label names afterwards (to check that they really are there).
+    async function addLabels(repo, n, labels) {
+      const list = await gh("POST", `/repos/${repo}/issues/${n}/labels`, { labels });
+      return (list || []).map((l) => l.name);
+    }
+    const removeLabel = (repo, n, label) => gh("DELETE", `/repos/${repo}/issues/${n}/labels/${encodeURIComponent(label)}`);
+    const getIssue = (repo, n) => gh("GET", `/repos/${repo}/issues/${n}`);
+    const closeIssue = (repo, n) => gh("PATCH", `/repos/${repo}/issues/${n}`, { state: "closed", state_reason: "not_planned" });
+    const workflowRuns = async (repo, workflow, q = "") => (await gh("GET", `/repos/${repo}/actions/workflows/${workflow}/runs?per_page=30${q}`)).workflow_runs || [];
+    const cancelRun = (repo, id) => gh("POST", `/repos/${repo}/actions/runs/${id}/cancel`);
+    // Deletes a branch. Only Asbab's own request branches: never main or anything else.
+    async function deleteBranch(repo, name) {
+      if (!/^asbab\/minta-[A-Za-z0-9-]+$/.test(String(name || ""))) throw new Error("Branch ini bukan branch permintaan Asbab.");
+      try { await gh("DELETE", `/repos/${repo}/git/refs/heads/${name.split("/").map(encodeURIComponent).join("/")}`); return true; }
+      catch (e) { if (e.status === 404 || e.status === 422) return false; throw e; }
+    }
+
+    return { tree, read, commit, branch, openPull, pullFor, pull, merge, closePull, comment, issue, runs, releases, dispatch,
+      addLabels, removeLabel, getIssue, closeIssue, workflowRuns, cancelRun, deleteBranch, request: gh };
   }
 
   return { createGitHub, cleanPath, cleanRepo, b64encode, b64decode };

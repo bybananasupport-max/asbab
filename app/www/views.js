@@ -1374,6 +1374,8 @@ ${SecondBrain.FORMAT}`, prompt: q.soalan, prefer: pick, maxTokens: 500 })).text;
       const res = h("p", { class: "muted", role: "status" });
       const raw = h("p", { class: "muted", style: { fontSize: ".8rem", wordBreak: "break-word" } });
       const lamp = lampOf(keys[p.id] && c.on);
+      // Phase 7.6: red when this provider failed in the last minutes (Auto then asks the others first).
+      Native.aiHealth?.().then((hh) => { const x = hh && hh[p.id]; if (x && x.down) { lamp.classList.remove("ok"); lamp.classList.add("merah"); lamp.title = `Gagal baru-baru ini: ${x.sebab}`; } });
       // detail = what the provider itself said (e.g. Google's error), so Amin can see the real cause.
       const say = (ok, text, detail = "") => {
         res.className = ok ? "ok-teks" : "err"; res.textContent = text;
@@ -1502,9 +1504,9 @@ ${SecondBrain.FORMAT}`, prompt: q.soalan, prefer: pick, maxTokens: 500 })).text;
           h("ol", { class: "kecil", style: { paddingLeft: "1.2em" } },
             h("li", {}, "Buka github.com > Settings > Developer settings > Fine-grained tokens, kemudian Edit token Asbab (atau buat baharu)."),
             h("li", {}, "Repository access: pilih repo asbab (dan repo backup)."),
-            h("li", {}, "Permissions > Repository: Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Actions: Read and write; Workflows: Read and write; Metadata: Read-only."),
+            h("li", {}, "Permissions > Repository: Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Actions: Read and write; Metadata: Read-only. JANGAN beri Workflows."),
             h("li", {}, "Simpan, kemudian tampal token di sini (kalau token baharu) dan tekan Uji."),
-            h("li", {}, "Actions diperlukan untuk lihat binaan dan Patah balik; Workflows diperlukan bila permintaan menyentuh fail workflow."))),
+            h("li", {}, "Actions diperlukan untuk lihat binaan, mulakan Tukang, Batal dan Patah balik. Workflows tidak diperlukan: tanpanya Asbab langsung tak boleh mengubah fail dalam .github."))),
         h("div", { class: "row" },
           h("button", { class: "btn utama", onclick: async () => {
             if (!input.value.trim()) return;

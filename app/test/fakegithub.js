@@ -2,7 +2,8 @@
 import GH from "../www/github.js";
 
 export function fakeGitHub(files = {}) {
-  const repo = { files: { ...files }, commits: [], head: "c0", refs: {}, pulls: [], issues: [], comments: [], runs: [], releases: [], dispatches: [], merged: [] };
+  const repo = { files: { ...files }, commits: [], head: "c0", refs: {}, pulls: [], issues: [], comments: [], runs: [], releases: [], dispatches: [], merged: [],
+    tukangRuns: [], cancelled: [], deletedBranches: [], dropLabels: false, labelsBlocked: false };
   const trees = { t0: { ...files } };
   const commits = { c0: { tree: "t0" } };
   let n = 0;
@@ -37,7 +38,34 @@ export function fakeGitHub(files = {}) {
     }
     if (method === "PUT" && (m = path.match(/\/pulls\/(\d+)\/merge$/))) { repo.merged.push(Number(m[1])); return { status: 200, data: { merged: true } }; }
     if (method === "PATCH" && (m = path.match(/\/pulls\/(\d+)$/))) { repo.pulls[Number(m[1]) - 1].state = body.state; return { status: 200, data: {} }; }
-    if (method === "POST" && /\/issues$/.test(path)) { const i = { number: 100 + repo.issues.length, html_url: "https://github.com/x/issues/1", ...body }; repo.issues.push(i); return { status: 201, data: i }; }
+    if (method === "POST" && /\/issues$/.test(path)) {
+      const i = { number: 100 + repo.issues.length, html_url: "https://github.com/x/issues/1", state: "open", ...body };
+      if (repo.dropLabels) i.labels = []; // what GitHub does when the token may not set labels
+      repo.issues.push(i);
+      return { status: 201, data: i };
+    }
+    // Phase 7.6: labels, issue state, Tukang runs, cancelling, deleting branches.
+    const issueOf = (n) => repo.issues.find((x) => x.number === Number(n));
+    const names = (i) => (i.labels || []).map((l) => l.name || l);
+    if (method === "POST" && (m = path.match(/\/issues\/(\d+)\/labels$/))) {
+      if (repo.labelsBlocked) return { status: 403, data: null, message: "Resource not accessible by personal access token" };
+      const i = issueOf(m[1]); i.labels = [...new Set([...names(i), ...body.labels])];
+      return { status: 200, data: i.labels.map((name) => ({ name })) };
+    }
+    if (method === "DELETE" && (m = path.match(/\/issues\/(\d+)\/labels\/(.+)$/))) {
+      const i = issueOf(m[1]); i.labels = names(i).filter((x) => x !== decodeURIComponent(m[2]));
+      return { status: 200, data: [] };
+    }
+    if (method === "GET" && (m = path.match(/\/issues\/(\d+)$/))) { const i = issueOf(m[1]); return i ? { status: 200, data: { ...i, labels: names(i).map((name) => ({ name })) } } : { status: 404, data: null, message: "Not Found" }; }
+    if (method === "PATCH" && (m = path.match(/\/issues\/(\d+)$/))) { Object.assign(issueOf(m[1]), body); return { status: 200, data: {} }; }
+    if (method === "GET" && /\/actions\/workflows\/tukang\.yml\/runs/.test(path)) return { status: 200, data: { workflow_runs: repo.tukangRuns } };
+    if (method === "POST" && (m = path.match(/\/actions\/runs\/(\d+)\/cancel$/))) { repo.cancelled.push(Number(m[1])); return { status: 202, data: {} }; }
+    if (method === "GET" && (m = path.match(/\/pulls\/(\d+)$/))) { const pr = repo.pulls[Number(m[1]) - 1]; return { status: 200, data: { merged: false, ...pr } }; }
+    if (method === "DELETE" && (m = path.match(/\/git\/refs\/heads\/(.+)$/))) {
+      const b = m[1].split("/").map(decodeURIComponent).join("/");
+      repo.deletedBranches.push(b); delete repo.refs[b];
+      return { status: 204, data: null };
+    }
     if (method === "POST" && (m = path.match(/\/issues\/(\d+)\/comments$/))) { repo.comments.push({ n: Number(m[1]), body: body.body }); return { status: 201, data: {} }; }
     if (method === "GET" && /\/actions\/runs/.test(path)) return { status: 200, data: { workflow_runs: repo.runs } };
     if (method === "GET" && /\/releases\?/.test(path)) return { status: 200, data: repo.releases };

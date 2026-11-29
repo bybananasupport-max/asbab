@@ -424,7 +424,10 @@ describe("upgrade requests (Phase 7.2)", () => {
     await a(`minta/asbab/${r1.id}/teruskan`, { method: "POST" });
     expect((await a(`minta/asbab/${r2.id}/teruskan`, { method: "POST" })).request.stage).toBe("giliran");
     await a(`minta/asbab/${r1.id}/batal`, { method: "POST" });
-    expect((await a("minta/asbab/x/mula", { method: "POST" }).catch(() => null))).toBeNull();
+    // The first one is cancelled, so the waiting one starts (this route used to answer 404).
+    const next = (await a("minta/asbab/x/mula", { method: "POST" })).request;
+    expect(next).toMatchObject({ id: r2.id, stage: "bekerja" });
+    expect((await a("minta/asbab/x/mula", { method: "POST" })).request).toBeNull();
   });
 
   it("high risk needs every checklist item", async () => {

@@ -100,8 +100,26 @@ RINGKASAN: satu baris dalam Bahasa Melayu tentang apa yang berubah
 Ulang blok FILE untuk setiap fail yang berubah. Tambah atau kemas kini ujian dalam app/test bila logik berubah.`;
 }
 
+// Which model was meant to answer, which ones really did, and any switch to a lighter model (for the issue).
+export function modelLine(info) {
+  const main = info?.main || "";
+  if (!main) return "";
+  const used = [...(info.used || [])];
+  const others = used.filter((m) => m !== main);
+  const lines = [`**Model:** ${main}${used.includes(main) || !used.length ? "" : " (tidak menjawab)"}`];
+  if (others.length) lines.push(`**Model sandaran yang digunakan:** ${others.join(", ")}`);
+  if (info.switches?.length) lines.push(`**Pertukaran:** ${info.switches.join("; ")}`);
+  return lines.join("\n");
+}
+
+// Short form for the commit message and PR body.
+export function modelsText(info, fallback = "") {
+  const used = [...(info?.used || [])];
+  return used.length ? used.join(" + ") : info?.main || fallback;
+}
+
 // Malay report for the issue when every round failed.
-export function failureReport(rounds) {
+export function failureReport(rounds, info) {
   const last = rounds[rounds.length - 1] || {};
   return `🤖 Tukang Asbab berhenti selepas ${rounds.length} pusingan tanpa berjaya.
 
@@ -113,11 +131,13 @@ ${rounds.map((r, i) => `${i + 1}. ${r.blocked?.length ? `Cuba ubah fail dilarang
 ${String(last.error || "").slice(-2500)}
 \`\`\`
 
+${modelLine(info)}
+
 Tiada apa yang ditulis ke main. Dalam Asbab, tekan "Minta pembetulan" dengan penerangan lebih jelas, atau tukar tukang dalam Tetapan.`;
 }
 
-export function successComment(prUrl, summary, rounds, usage) {
-  return `🤖 Tukang Asbab siap dalam ${rounds} pusingan.\n\n**Ringkasan:** ${summary || "perubahan dibuat"}\n\nPull request: ${prUrl}\nAPK ujian sedang dibina; Asbab akan beritahu bila sedia dicuba.\n\nToken: ~${usage.i} masuk, ~${usage.o} keluar.`;
+export function successComment(prUrl, summary, rounds, usage, info) {
+  return `🤖 Tukang Asbab siap dalam ${rounds} pusingan.\n\n**Ringkasan:** ${summary || "perubahan dibuat"}\n${modelLine(info)}\n\nPull request: ${prUrl}\nAPK ujian sedang dibina; Asbab akan beritahu bila sedia dicuba.\n\nToken: ~${usage.i} masuk, ~${usage.o} keluar.`;
 }
 
 // Hidden line in the PR body that Asbab reads to show the builder's cost.
