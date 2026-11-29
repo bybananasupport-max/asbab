@@ -233,6 +233,8 @@ describe("answer timing (Phase 7.6)", () => {
     await a("bootstrap");
     const fin = await a("chat/finish", { method: "POST", body: { roomId: "utama", text: "Hai", provider: "gemini", masa: { mula: 1234.4, siap: 4021 } } });
     expect(fin.message.masa).toEqual({ mula: 1234, siap: 4021 });
+    const parts = await a("chat/finish", { method: "POST", body: { roomId: "utama", text: "Hai", masa: { mula: 1200, siap: 5600, bahagian: ["Gemini gagal 14.2s", "alat 0.8s", "OpenAI mula 1.2s · siap 3.5s"] } } });
+    expect(parts.message.masa.bahagian).toEqual(["Gemini gagal 14.2s", "alat 0.8s", "OpenAI mula 1.2s · siap 3.5s"]);
     const none = await a("chat/finish", { method: "POST", body: { roomId: "utama", text: "Hai", masa: { siap: "x" } } });
     expect(none.message.masa).toBeUndefined();
   });

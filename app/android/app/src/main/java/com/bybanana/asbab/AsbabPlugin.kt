@@ -289,6 +289,7 @@ class AsbabPlugin : Plugin() {
             fun ping(m: String) = AiClient.complete(spec, key, m, "Balas dengan satu perkataan sahaja.", "Balas: ok", 256, AiClient.TEST_MS)
             try {
                 ping(model)
+                AiRouter.markHealth(context, spec.id, true)
                 Repo(context).bumpUsage(spec.id)
                 call.resolve(JSObject().put("ok", true).put("detail", "Bersambung (model $model, ${(System.currentTimeMillis() - started) / 100 / 10.0} saat)."))
             } catch (e: Throwable) {
@@ -309,6 +310,7 @@ class AsbabPlugin : Plugin() {
                         }
                     }
                 }
+                AiRouter.markHealth(context, spec.id, false, err.message)
                 call.resolve(errObj(err))
             }
         }
@@ -347,6 +349,11 @@ class AsbabPlugin : Plugin() {
                     put("text", a.text); put("provider", a.provider); put("label", a.label); put("model", a.model)
                     put("fallback", a.fallback); put("failures", JSArray().apply { a.failures.forEach { put(it) } })
                     put("note", a.note); put("tokensIn", a.tokensIn); put("tokensOut", a.tokensOut)
+                    // Phase 7.6: where the time went (failed providers first, then the one that answered).
+                    put("masa", JSObject().apply {
+                        put("gagal", JSArray().apply { a.failed.forEach { (label, ms) -> put(JSObject().put("label", label).put("ms", ms)) } })
+                        put("mula", a.firstMs); put("siap", a.doneMs)
+                    })
                 })
             } catch (e: AiFailure) {
                 call.reject(e.error.message)
@@ -354,6 +361,15 @@ class AsbabPlugin : Plugin() {
                 call.reject("Otak kedua: ralat tak dijangka [${e.javaClass.simpleName}: ${e.message ?: ""}]")
             }
         }
+    }
+
+    /** Phase 7.6: providers that failed in the last minutes ({id: {ok, at, sebab}}), for the red light. */
+    @PluginMethod
+    fun aiHealth(call: PluginCall) {
+        val o = try { org.json.JSONObject(AiRouter.health(context)) } catch (e: Exception) { org.json.JSONObject() }
+        val out = JSObject()
+        for (id in o.keys()) out.put(id, JSObject().put("down", AiRouter.isDown(context, id)).put("sebab", o.optJSONObject(id)?.optString("sebab") ?: ""))
+        call.resolve(out)
     }
 
     /** Phase 7.5: web search with sources through the provider's own search feature. */

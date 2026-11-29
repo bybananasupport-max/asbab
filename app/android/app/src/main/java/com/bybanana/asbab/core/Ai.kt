@@ -618,23 +618,31 @@ data class AiConfig(
     fun chain(role: String, personal: Boolean, hasKey: (String) -> Boolean, used: (String) -> Int): List<String> =
         chainPrefer(role, personal, null, hasKey, used)
 
-    fun chainPrefer(role: String, personal: Boolean, prefer: String?, hasKey: (String) -> Boolean, used: (String) -> Int): List<String> {
+    /**
+     * isDown (Phase 7.6): providers that failed in the last minutes. In Auto they go to the end of the line, so
+     * Asbab does not wait on them first; a provider Amin picked himself is always asked first.
+     */
+    fun chainPrefer(role: String, personal: Boolean, prefer: String?, hasKey: (String) -> Boolean, used: (String) -> Int, isDown: (String) -> Boolean = { false }): List<String> {
         if (!enabled) return emptyList()
         // A chat room can pick its own provider (Phase 5.2); "auto" or null = the role's provider.
-        val first = prefer?.takeIf { Providers.byId(it) != null } ?: roles[role]
+        val chosen = prefer?.takeIf { Providers.byId(it) != null }
+        val first = chosen ?: roles[role]
         val ids = (listOfNotNull(first) + order + Providers.IDS).distinct()
-        return ids.filter { id ->
+        val ok = ids.filter { id ->
             val p = providers[id] ?: return@filter false
             Providers.byId(id) != null && p.on && hasKey(id) && used(id) < p.cap && (!personal || p.personal)
         }
+        val head = ok.filter { it == chosen }
+        val rest = ok.filter { it != chosen }
+        return head + rest.filter { !isDown(it) } + rest.filter { isDown(it) }
     }
 
     /**
      * Same chain, but only providers that can read every attachment (Phase 6.2). switchedFrom = the provider that
      * would have answered but cannot read the attachments, so Asbab can say which one it used instead.
      */
-    fun chainFor(role: String, prefer: String?, parts: List<Part>, hasKey: (String) -> Boolean, used: (String) -> Int): Pair<List<String>, String?> {
-        val all = chainPrefer(role, false, prefer, hasKey, used)
+    fun chainFor(role: String, prefer: String?, parts: List<Part>, hasKey: (String) -> Boolean, used: (String) -> Int, isDown: (String) -> Boolean = { false }): Pair<List<String>, String?> {
+        val all = chainPrefer(role, false, prefer, hasKey, used, isDown)
         if (parts.isEmpty()) return all to null
         val ok = all.filter { Providers.byId(it)?.supports(parts) == true }
         val first = all.firstOrNull()
@@ -704,5 +712,74 @@ object AiUsage {
         o.put("by", by)
         o.put("count", o.optInt("count", 0) + 1)
         return o.toString()
+    }
+}
+
+
+/* ---------- Phase 7.6: fast normal chat and provider health ---------- */
+
+/**
+ * Ways to ask a model for its fastest answer in normal chat, best first. Each is a JSON patch for the request
+ * body. When the provider refuses one (HTTP 400 about thinking/reasoning), the next one is tried, then none.
+ * Mod Fikir dalam never uses these.
+ */
+object Quick {
+    private val GPT = Regex("^gpt-(\\d+)(?:\\.(\\d+))?(-mini|-nano)?$")
+    private val O_SERIES = Regex("^o\\d+(-mini|-pro)?$")
+
+    /** OpenAI reasoning models think at "medium" by default, which can take half a minute before the first word. */
+    fun openAiEffort(model: String): List<String> {
+        GPT.matchEntire(model)?.let { m ->
+            val major = m.groupValues[1].toInt()
+            val minor = m.groupValues[2].ifBlank { "0" }.toInt()
+            return when {
+                major < 5 -> emptyList()                  // gpt-4.x: no reasoning at all
+                major == 5 && minor == 0 -> listOf("minimal", "low")
+                else -> listOf("none", "minimal", "low")  // newer: "none" where offered
+            }
+        }
+        return if (O_SERIES.matches(model)) listOf("low") else emptyList()
+    }
+
+    fun options(providerId: String, model: String): List<JSONObject> = when (providerId) {
+        "gemini" -> listOfNotNull(GeminiRetry.quickThinking(model)?.let { JSONObject().put("generationConfig", JSONObject().put("thinkingConfig", it)) })
+        "openai" -> openAiEffort(model.removePrefix("models/")).map { JSONObject().put("reasoning_effort", it) }
+        else -> emptyList()
+    }
+
+    /** The request with [patch] merged in (objects one level deep, e.g. generationConfig). */
+    fun apply(call: HttpCall, patch: JSONObject?): HttpCall {
+        if (patch == null || call.body == null) return call
+        val body = JSONObject(call.body)
+        for (k in patch.keys()) {
+            val v = patch.get(k)
+            val cur = body.optJSONObject(k)
+            if (v is JSONObject && cur != null) { for (k2 in v.keys()) cur.put(k2, v.get(k2)) } else body.put(k, v)
+        }
+        return call.copy(body = body.toString())
+    }
+
+    fun rejected(status: Int, text: String): Boolean {
+        val t = text.lowercase()
+        return status == 400 && (t.contains("thinking") || t.contains("reasoning"))
+    }
+}
+
+/**
+ * Provider health (Phase 7.6): a provider that failed in the last [DOWN_MS] is "down" (red light) until it
+ * answers again. Stored as JSON {"openai":{"ok":false,"at":123,"sebab":".."}}.
+ */
+object Health {
+    const val DOWN_MS = 10 * 60_000L
+
+    fun mark(raw: String?, id: String, ok: Boolean, now: Long, why: String = ""): String {
+        val o = try { JSONObject(raw ?: "{}") } catch (e: Exception) { JSONObject() }
+        o.put(id, JSONObject().put("ok", ok).put("at", now).put("sebab", why.take(200)))
+        return o.toString()
+    }
+
+    fun isDown(raw: String?, id: String, now: Long): Boolean {
+        val e = try { JSONObject(raw ?: "{}").optJSONObject(id) } catch (ex: Exception) { null } ?: return false
+        return !e.optBoolean("ok", true) && now - e.optLong("at", 0) < DOWN_MS
     }
 }

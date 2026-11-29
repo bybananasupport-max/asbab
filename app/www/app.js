@@ -454,7 +454,9 @@ function msgEl(m, fresh = false) {
   if (m.stopped) meta.push("dihentikan");
   if (m.fikir) meta.push("fikir dalam");
   if (m.tokens) meta.push(`~${Cost.fmtTok(m.tokens.i + m.tokens.o)} token`);
-  if (m.masa && m.masa.siap) meta.push(`${m.masa.mula ? `mula ${(m.masa.mula / 1000).toFixed(1)}s · ` : ""}siap ${(m.masa.siap / 1000).toFixed(1)}s`);
+  if (m.masa && m.masa.siap) meta.push(m.masa.bahagian && m.masa.bahagian.length
+    ? `${m.masa.bahagian.join(" · ")} · jumlah ${(m.masa.siap / 1000).toFixed(1)}s`
+    : `${m.masa.mula ? `mula ${(m.masa.mula / 1000).toFixed(1)}s · ` : ""}siap ${(m.masa.siap / 1000).toFixed(1)}s`);
   const isi = h("div", { class: "isi-msg" });
   paintText(isi, m);
   const el = h("div", { class: `msg ${m.role === "user" ? "user" : "asbab"}${fresh ? (m.role === "user" ? " baru-user" : " baru-asbab") : ""}` },
@@ -884,6 +886,9 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
     // How long the answer took: until the first words, and until the end (shown under the answer).
     const sentAt = performance.now();
     let firstAt = 0;
+    // Phase 7.6: each part of the wait, e.g. "alat 0.8s · OpenAI mula 1.2s · siap 3.5s".
+    const bahagian = [];
+    const sec = (ms) => `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
     const thinking = constellation(false);
     box?.append(thinking);
     const docText = atts.filter((a) => a.kind === "text").map((a) => `--- ${a.name} ---\n${a.text || ""}`).join("\n\n");
@@ -922,16 +927,20 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
         usedFikir = !!mod.fikir;
         A.mod.fikir = false; A.mod.web = false;
         document.querySelectorAll(".mod-chip").forEach((b) => b.classList.remove("hidup", "cadang"));
+        if (performance.now() - sentAt >= 300) bahagian.push(`sedia ${sec(performance.now() - sentAt)}`);
         if (mod.web) {
           // Web search with sources (provider's own search feature; one answer, not streamed).
           const stepEl = h("div", { class: "langkah-alat jalan" }, "🌐 Mencari di web…");
           big.remove(); box?.append(stepEl); toBottom();
+          const w0 = performance.now();
           try { answer = await Native.aiSearch({ system: ctx.system, prompt: ctx.prompt, prefer: d.prefer }); }
           finally { stepEl.remove(); }
+          bahagian.push(`${answer.label || "AI"} carian web ${sec(performance.now() - w0)}`);
           steps.push({ label: "🌐 Carian web", ringkas: `${(answer.sources || []).length} sumber` });
         }
         for (let step = 0; !mod.web; step++) {
           started = false;
+          const c0 = performance.now();
           answer = await thinkFull({ ...ctx, role: mod.fikir ? "fikir" : d.role || "chat", maxTokens: mod.fikir ? 4000 : undefined, prefer: plan?.prefer || d.prefer, parts, id: callId, cepat: !mod.fikir }, (t) => {
             partial = t;
             const shown = t.replace(/<<[A-Z]+>>[^\n]*/g, "").split("<<")[0].trim();
@@ -942,16 +951,21 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
             live.firstChild.innerHTML = Markdown.toHtml(shown);
             if (stay) toBottom();
           });
-          if (!d.tools || stopped) break;
-          const pc = Tools.parseToolCall(answer.text);
-          if (!pc.call || step >= Tools.MAX_STEPS) break;
+          // Where the time went: providers that failed first, then this answer.
+          const km = answer.masa || {};
+          for (const g of km.gagal || []) bahagian.push(`${g.label} gagal ${sec(g.ms)}`);
+          const pc = d.tools && !stopped ? Tools.parseToolCall(answer.text) : { call: null };
+          const more = pc.call && step < Tools.MAX_STEPS;
+          const took = km.siap || performance.now() - c0;
+          bahagian.push(more ? `${answer.label || "AI"} ${sec(took)}` : `${answer.label || "AI"} mula ${sec(km.mula || took)} · siap ${sec(took)}`);
+          if (!more) break;
           live.remove();
           const label = Tools.stepLabel(pc.call);
           const stepEl = h("div", { class: "langkah-alat jalan" }, label);
           box?.append(stepEl); toBottom();
           let res;
           if (!pc.call.ok) res = { ralat: "Alat ini tak dibenarkan. Chat utama hanya boleh membaca." };
-          else { try { res = await api("alat", { method: "POST", body: pc.call }); } catch (e) { res = { ralat: e.message }; } }
+          else { const a0 = performance.now(); try { res = await api("alat", { method: "POST", body: pc.call }); } catch (e) { res = { ralat: e.message }; } bahagian.push(`alat ${sec(performance.now() - a0)}`); }
           stepEl.classList.remove("jalan");
           stepEl.textContent = `${label.replace(/…$/, "")}${res.ringkas ? ` · ${res.ringkas}` : res.ralat ? " · gagal" : ""}`;
           steps.push({ label: label.replace(/…$/, ""), ringkas: res.ringkas || (res.ralat ? "gagal" : "") });
@@ -978,7 +992,7 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
       big.remove();
       if (!answer.text) { live.remove(); toast("Dihentikan."); return; }
       const note = [plan?.note && !answer.note ? plan.note : "", answer.note || ""].filter(Boolean).join(" ");
-      const masa = { mula: firstAt ? Math.round(firstAt - sentAt) : 0, siap: Math.round(performance.now() - sentAt) };
+      const masa = { mula: firstAt ? Math.round(firstAt - sentAt) : 0, siap: Math.round(performance.now() - sentAt), bahagian };
       const fin = await api("chat/finish", { method: "POST", body: { roomId, text: answer.text, provider: answer.provider, fallback: answer.fallback, note, stopped, steps, sources: answer.sources, tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, fikir: usedFikir, masa } });
       live.remove();
       appendMsg(box, fin.message, true);

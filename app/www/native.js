@@ -172,6 +172,8 @@
   const aiListModels = (provider) => (Asbab ? withLimit(Asbab.aiListModels({ provider }), 40000) : Promise.resolve({ ok: false, detail: "Hanya dalam app Android.", raw: "" }));
   const aiTest = (provider, model) => (Asbab ? withLimit(Asbab.aiTest({ provider, model }), 90000) : Promise.resolve({ ok: false, detail: "Hanya dalam app Android.", raw: "" }));
   const aiUsage = async () => (Asbab ? Asbab.aiUsage() : { count: 0, by: {} });
+  // Phase 7.6: providers that failed in the last minutes (red light; skipped first in Auto).
+  const aiHealth = async () => (Asbab ? Asbab.aiHealth().catch(() => ({})) : {});
 
   const accessStatus = async () => (Asbab ? Asbab.accessStatus() : { browser: true });
   const setPaused = (paused) => Asbab?.setPaused({ paused });
@@ -266,7 +268,7 @@
     pickAudio, soundTest, soundStop, widgetUpdate,
     rememberTheme,
     workSync, checkSites, backupNow, backupStatus, shareFile,
-    ai, aiListModels, aiTest, aiUsage,
+    ai, aiListModels, aiTest, aiUsage, aiHealth,
     github, secretStatus, secretSet, testClaude, testGithub, claude, accessStatus, setPaused, serviceSync, ingestClear,
     isNative, appInfo, openUrl, checkUpdate, releasesUrl: `https://github.com/${REPO}/releases`,
     openStore, prayerTimes, reschedule, status, requestNotifications, openSettings, testBilal, takeRoute, rememberRoute, bubbleSync,
