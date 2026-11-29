@@ -1502,9 +1502,9 @@ ${SecondBrain.FORMAT}`, prompt: q.soalan, prefer: pick, maxTokens: 500 })).text;
           h("ol", { class: "kecil", style: { paddingLeft: "1.2em" } },
             h("li", {}, "Buka github.com > Settings > Developer settings > Fine-grained tokens, kemudian Edit token Asbab (atau buat baharu)."),
             h("li", {}, "Repository access: pilih repo asbab (dan repo backup)."),
-            h("li", {}, "Permissions > Repository: Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Actions: Read and write; Workflows: Read and write; Metadata: Read-only."),
+            h("li", {}, "Permissions > Repository: Contents: Read and write; Pull requests: Read and write; Issues: Read and write; Actions: Read and write; Metadata: Read-only. JANGAN beri Workflows."),
             h("li", {}, "Simpan, kemudian tampal token di sini (kalau token baharu) dan tekan Uji."),
-            h("li", {}, "Actions diperlukan untuk lihat binaan dan Patah balik; Workflows diperlukan bila permintaan menyentuh fail workflow."))),
+            h("li", {}, "Actions diperlukan untuk lihat binaan, mulakan Tukang, Batal dan Patah balik. Workflows tidak diperlukan: tanpanya Asbab langsung tak boleh mengubah fail dalam .github."))),
         h("div", { class: "row" },
           h("button", { class: "btn utama", onclick: async () => {
             if (!input.value.trim()) return;

@@ -32,6 +32,8 @@
     siteAudit = async (url) => ({ url, ok: false, ralat: "Semakan website hanya dalam app Android." }),
   }) {
     const git = GitHubApi.createGitHub(githubRequest);
+    // Requests being started, retried or cancelled right now: a second tap waits instead of doing it twice.
+    const mintaBusy = new Set();
     const { get, put, del, keys } = store;
     const now = () => nowMY(clock());
 
@@ -613,6 +615,9 @@
         const save = () => put(key, reqs);
         if (method === "GET" && !c) return { requests: reqs };
         if (method === "POST" && !c) {
+          // The same request (same text) that is not finished yet is not created twice.
+          const dup = Upgrade.findDuplicate(reqs, body.text);
+          if (dup) return { request: dup, duplicate: true };
           const spec = Upgrade.parseSpec(body.specRaw, body.text);
           const r = {
             id: uid(), projectId: b, text: String(body.text || "").slice(0, 4000), ...spec,
@@ -625,46 +630,104 @@
           await save();
           return { request: r };
         }
-        const r = reqs.find((x) => x.id === c);
-        if (!r) throw new ApiError("Permintaan tak wujud.", 404);
         const repo = () => {
           const clean = GitHubApi.cleanRepo(p.repo);
           if (!clean) throw new ApiError("Project ni belum ada repo GitHub yang sah.");
           return clean;
         };
         const needToken = async () => { if (!(await keys0()).github) throw new ApiError("Token GitHub belum disimpan. Tampal dalam Tetapan > Sambungan dan API."); };
+        // Starts Tukang for an issue without the label: workflow_dispatch needs only the Actions permission.
+        const dispatchTukang = (n, fix = "") => git.dispatch(repo(), "tukang.yml", p.branch || "main", { issue: String(n), ...(fix ? { pembetulan: `/tukang pembetulan\n\n${fix}` } : {}) });
+        const hasLabel = async (n) => ((await git.getIssue(repo(), n)).labels || []).some((l) => (l.name || l) === "asbab-tukang");
         const startWork = async (x) => {
           x.stage = "bekerja"; x.startedAt = Date.now(); x.branch = Upgrade.branchName(x.id);
+          x.tersekat = null; x.retriedAt = null;
           if (x.agent === "gemini") {
             // The label starts the Tukang Asbab workflow (.github/workflows/tukang.yml); only the owner's token can.
+            // GitHub silently drops labels on a new issue when the token lacks some permissions, so check, add it
+            // again, and if it is still missing start the workflow directly.
             const iss = await git.issue(repo(), `Asbab: ${x.title}`, Upgrade.issueBody(x, ""), ["asbab-tukang"]);
             x.issue = { number: iss.number, url: iss.html_url };
+            let labelled = (iss.labels || []).some((l) => (l.name || l) === "asbab-tukang");
+            if (!labelled) labelled = await git.addLabels(repo(), iss.number, ["asbab-tukang"]).then((names) => names.includes("asbab-tukang")).catch(() => false);
+            if (labelled) x.mula = "label";
+            else { await dispatchTukang(iss.number); x.mula = "terus"; }
           }
         };
+        if (method === "POST" && d === "mula") {
+          // Start the next waiting request (called when the one before it finishes).
+          const next = Upgrade.nextInQueue(reqs);
+          if (next) {
+            if (mintaBusy.has(next.id)) return { request: null };
+            mintaBusy.add(next.id);
+            try { await needToken(); await startWork(next); await save(); } finally { mintaBusy.delete(next.id); }
+          }
+          return { request: next };
+        }
+        const r = reqs.find((x) => x.id === c);
+        if (!r) throw new ApiError("Permintaan tak wujud.", 404);
+        // Saves this one request on top of the latest list, so a slow status check never undoes a Batal or Padam
+        // that happened meanwhile.
+        const saveOne = async () => {
+          const fresh = await get(key, []);
+          const i = fresh.findIndex((x) => x.id === r.id);
+          if (i < 0) return false;
+          if (fresh[i].stage === "ditolak" && r.stage !== "ditolak") { Object.assign(r, fresh[i]); return false; }
+          fresh[i] = r;
+          await put(key, fresh);
+          return true;
+        };
+        const lock = async (fn) => {
+          if (mintaBusy.has(r.id)) throw new ApiError("Permintaan ini sedang diproses. Tunggu sekejap.");
+          mintaBusy.add(r.id);
+          try { return await fn(); } finally { mintaBusy.delete(r.id); }
+        };
         if (method === "PATCH" && !d) {
+          // "Ubah": a rewritten spec, only before Teruskan.
+          if (body.specRaw && r.stage === "spesifikasi") {
+            const text = String(body.text || r.text).slice(0, 4000);
+            Object.assign(r, { text, ...Upgrade.parseSpec(body.specRaw, text) });
+            r.tokens = (r.tokens || 0) + Upgrade.estTokens(text, body.specRaw);
+          }
           if (Array.isArray(body.checklist)) r.checklist = r.checklist.map((it, i) => ({ ...it, done: !!(body.checklist[i] && body.checklist[i].done) }));
           if ("tested" in body) r.tested = !!body.tested;
           // Medium risk only: Amin read the reviewer's issues and approves anyway.
           if ("abaikanSemakan" in body) r.abaikanSemakan = r.risk === "sederhana" && !!body.abaikanSemakan;
-          await save();
+          await saveOne();
           return { request: r };
         }
-        if (method === "POST" && d === "teruskan") {
+        // Padam: removes the card from Asbab (GitHub is not touched; Batal stops the work there).
+        if (method === "DELETE" && !d) {
+          const live = r.stage !== "spesifikasi" && !Upgrade.DONE.includes(r.stage) && (r.issue || r.pr);
+          if (live && !body.force) throw new ApiError("Permintaan ini masih berjalan di GitHub. Tekan Batal dulu, atau sahkan untuk padam kad sahaja.");
+          const fresh = (await get(key, [])).filter((x) => x.id !== r.id);
+          await put(key, fresh);
+          return { ok: true, next: Upgrade.nextInQueue(fresh) };
+        }
+        if (method === "POST" && d === "teruskan") return lock(async () => {
           await needToken();
           if (r.stage !== "spesifikasi") throw new ApiError("Permintaan ini dah diteruskan.");
-          if (reqs.some((x) => x !== r && ["bekerja", "dibina"].includes(x.stage))) { r.stage = "giliran"; r.queuedAt = Date.now(); }
+          if (reqs.some((x) => x !== r && Upgrade.ACTIVE_STAGES.includes(x.stage))) { r.stage = "giliran"; r.queuedAt = Date.now(); }
           else await startWork(r);
-          await save();
+          await saveOne();
           return { request: r };
-        }
-        if (method === "POST" && d === "mula") {
-          // Start the next waiting request (called when the one before it finishes).
-          const next = Upgrade.nextInQueue(reqs);
-          if (next) { await needToken(); await startWork(next); await save(); }
-          return { request: next };
-        }
+        });
+        // Cuba semula: Tukang starts again on the same issue (no new issue, no second request).
+        if (method === "POST" && d === "cubasemula") return lock(async () => {
+          await needToken();
+          if (!["tersekat", "bekerja", "gagal"].includes(r.stage)) throw new ApiError("Permintaan ini tak perlu dicuba semula.");
+          if (r.agent !== "gemini") { r.stage = "bekerja"; r.tersekat = null; await saveOne(); return { request: r }; }
+          if (!r.issue) { await startWork(r); await saveOne(); return { request: r }; }
+          await git.removeLabel(repo(), r.issue.number, "tukang-gagal").catch(() => {});
+          await dispatchTukang(r.issue.number);
+          r.stage = "bekerja"; r.tersekat = null; r.retriedAt = Date.now(); r.mula = "terus";
+          await saveOne();
+          await devlog(`${p.name}: Tukang dicuba semula untuk "${r.title}" (issue #${r.issue.number})`);
+          return { request: r };
+        });
         if (method === "POST" && d === "hasil") {
           // The in-app agent's work: files go to the request's own branch and a pull request, never to main.
+          if (Upgrade.DONE.includes(r.stage)) throw new ApiError("Permintaan ini dah dibatalkan atau selesai. Tiada apa dihantar.");
           await needToken();
           const paths = (body.files || []).map((f) => GitHubApi.cleanPath(f.path)).filter(Boolean);
           if (!paths.length) throw new ApiError("Tiada fail untuk diubah.");
@@ -686,11 +749,13 @@
             r.pr = { number: pr.number, url: pr.html_url };
           }
           r.stage = "dibina"; r.tested = false; r.workedAt = Date.now();
-          await save();
+          await saveOne();
           return { request: r };
         }
         if (method === "POST" && d === "semak") {
           // Follows the pull request and its build; a finished build publishes a test APK (a pre-release).
+          // Cancelled or finished requests are not checked any more.
+          if (Upgrade.DONE.includes(r.stage)) return { request: r };
           await needToken();
           const rp = repo();
           if (!r.pr && r.branch) {
@@ -703,8 +768,20 @@
             const m = pr && String(pr.body || "").match(/<!-- asbab-kos (\{[^}]*\}) -->/);
             if (m) { try { r.kosTukang = JSON.parse(m[1]); } catch { /* ignore */ } }
           }
-          if (r.issue && !r.pr && /tukang-gagal/.test(JSON.stringify(await git.request("GET", `/repos/${rp}/issues/${r.issue.number}`).catch(() => ({})))) ) r.stage = "gagal";
-          if (r.pr && ["dibina", "gagal", "bekerja"].includes(r.stage)) {
+          // Tukang (Gemini in GitHub Actions): did it start, is it running, did it end without a pull request?
+          if (r.agent === "gemini" && r.stage === "bekerja" && !r.pr) {
+            const runs = r.issue ? await git.workflowRuns(rp, "tukang.yml").catch(() => null) : [];
+            if (runs) {
+              const mine = r.issue ? Upgrade.tukangRuns(runs, r.issue.number, r.retriedAt || r.startedAt || 0) : [];
+              if (mine[0]) r.tukangRun = { id: mine[0].id, url: mine[0].html_url, status: mine[0].status, conclusion: mine[0].conclusion, number: mine[0].run_number };
+              const failed = !!(r.issue && mine[0] && mine[0].status === "completed")
+                && ((await git.getIssue(rp, r.issue.number).catch(() => ({}))).labels || []).some((l) => l.name === "tukang-gagal");
+              const st = Upgrade.stuckOf(r, runs, Date.now(), { failed });
+              if (st) { r.stage = "tersekat"; r.tersekat = { ...st, at: Date.now() }; }
+            }
+          }
+          if (r.pr && ["dibina", "gagal", "bekerja", "tersekat"].includes(r.stage)) {
+            if (r.stage === "tersekat") { r.stage = "dibina"; r.tersekat = null; }
             const run = (await git.runs(rp, `&branch=${encodeURIComponent(r.branch)}`))[0];
             if (run) {
               r.build = { id: run.id, url: run.html_url, status: run.status, conclusion: run.conclusion, number: run.run_number };
@@ -716,7 +793,7 @@
               else r.stage = "dibina";
             }
           }
-          await save();
+          await saveOne();
           return { request: r };
         }
         if (method === "POST" && d === "lulus") {
@@ -726,7 +803,7 @@
           await needToken();
           await git.merge(repo(), r.pr.number, `Asbab: ${r.title} (#${r.pr.number})`);
           r.stage = "dipasang"; r.mergedAt = Date.now();
-          await save();
+          await saveOne();
           const pend = await get("baharu:pending", []);
           pend.push({ title: r.title, text: r.whatsNew || r.summary || r.title, at: Date.now() });
           await put("baharu:pending", pend.slice(-20));
@@ -740,18 +817,48 @@
           r.stage = "bekerja"; r.tested = false; r.apk = null; r.semakan = null; r.abaikanSemakan = false;
           if (r.agent === "gemini" && r.issue) {
             // "/tukang pembetulan" on the request's issue starts the next round of the Tukang workflow.
+            // Without the label that comment starts nothing, so Asbab starts the workflow directly.
             await needToken();
             await git.comment(repo(), r.issue.number, `/tukang pembetulan\n\n${text}`);
+            if (!(await hasLabel(r.issue.number).catch(() => false))) await dispatchTukang(r.issue.number, text);
+            r.retriedAt = Date.now(); r.tersekat = null;
           }
-          await save();
+          await saveOne();
           return { request: r };
         }
-        if (method === "POST" && d === "batal") {
-          if (r.pr && r.stage !== "dipasang") { await needToken(); await git.closePull(repo(), r.pr.number).catch(() => {}); }
-          r.stage = "ditolak";
-          await save();
-          return { request: r, next: Upgrade.nextInQueue(reqs) };
-        }
+        // Batal (any stage still going): stop the runs, close the issue and pull request, delete the request's own
+        // branch, and stop following it. Steps that fail are listed; the card is cancelled anyway.
+        if (method === "POST" && d === "batal") return lock(async () => {
+          if (!Upgrade.canCancel(r)) throw new ApiError("Permintaan ini dah selesai.");
+          const was = r.stage;
+          r.stage = "ditolak"; r.cancelledAt = Date.now(); r.tersekat = null;
+          await saveOne(); // first, so the monitor stops at once
+          const warn = [];
+          const onGitHub = r.issue || r.pr || (r.branch && was !== "spesifikasi" && was !== "giliran");
+          if (onGitHub) {
+            await needToken();
+            const rp = repo();
+            const step = async (label, fn) => { try { await fn(); } catch (e) { warn.push(`${label}: ${e.message}`); } };
+            await step("Hentikan run", async () => {
+              const ids = new Set();
+              if (r.issue) for (const x of Upgrade.tukangRuns(await git.workflowRuns(rp, "tukang.yml"), r.issue.number)) if (x.status !== "completed") ids.add(x.id);
+              if (r.branch) for (const x of await git.runs(rp, `&branch=${encodeURIComponent(r.branch)}`)) if (x.status !== "completed") ids.add(x.id);
+              for (const id of ids) await git.cancelRun(rp, id).catch((e) => { if (e.status !== 409) throw e; });
+            });
+            let merged = false;
+            if (r.pr) await step("Tutup pull request", async () => {
+              const pr = await git.pull(rp, r.pr.number);
+              merged = !!pr.merged;
+              if (!merged && pr.state === "open") { await git.comment(rp, r.pr.number, "Dibatalkan oleh Amin"); await git.closePull(rp, r.pr.number); }
+            });
+            if (r.issue) await step("Tutup issue", async () => { await git.comment(rp, r.issue.number, "Dibatalkan oleh Amin"); await git.closeIssue(rp, r.issue.number); });
+            if (r.branch && !merged && Upgrade.safeBranch(r.branch)) await step("Padam branch", () => git.deleteBranch(rp, r.branch));
+          }
+          r.batal = { at: r.cancelledAt, dari: was, amaran: warn };
+          await saveOne();
+          await devlog(`${p.name}: dibatalkan "${r.title}"${warn.length ? ` (${warn.length} langkah gagal)` : ""}`);
+          return { request: r, next: Upgrade.nextInQueue(await get(key, [])), warn };
+        });
         // Penyemak (Phase 7.2): the changed files of the pull request, then the reviewer's verdict.
         if (method === "GET" && d === "diff") {
           if (!r.pr) throw new ApiError("Belum ada pull request.");
@@ -764,13 +871,13 @@
           r.semakan = { lulus: body.lulus === true, ringkasan: String(body.ringkasan || "").slice(0, 400), isu: (body.isu || []).map(String).slice(0, 10), oleh: String(body.oleh || ""), at: Date.now() };
           r.peranan = { ...(r.peranan || {}), penyemak: { oleh: String(body.oleh || ""), i: Math.max(0, Number(body.i) || 0), o: Math.max(0, Number(body.o) || 0) } };
           r.abaikanSemakan = false;
-          await save();
+          await saveOne();
           return { request: r };
         }
         if (method === "POST" && d === "masa") {
           // Cost and time are recorded as the work goes (tokens are estimated from text length).
           r.tokens = (r.tokens || 0) + Math.max(0, Number(body.tokens) || 0);
-          await save();
+          await saveOne();
           return { request: r };
         }
       }

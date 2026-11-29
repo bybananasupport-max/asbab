@@ -1,12 +1,16 @@
 # Tukang Asbab: the builder agent for Asbab's self-upgrades (Phase 7.2, option C).
 # - Started by an issue labelled "asbab-tukang" that Asbab opens, or a "/tukang pembetulan" comment on it.
 # - Only the repository owner can start it (the token Asbab uses belongs to the owner).
+# - Asbab also starts it directly (workflow_dispatch, Actions permission) when the label could not be added,
+#   and for "Cuba semula". No "Workflows" permission is needed anywhere.
 # - Works on the request's own asbab/minta-* branch and opens a pull request. Never commits to main.
 # - Loops up to 3 rounds: plan, change code, build and test, read errors and fix. Then a PR, or a report in the issue.
 # - The agent is a plug-in (.github/tukang/agents); TUKANG_EJEN chooses it (default: gemini).
 # - Gemini model: newest stable Flash by default. To use Pro, set the repository variable GEMINI_MODEL (e.g. a
 #   gemini-*-pro id). Busy (503) or rate limited (429): 3 retries with growing waits, then Pro -> Flash -> Flash-Lite.
 name: Tukang Asbab
+# Asbab finds the runs of one request by this name (stuck detection in app/www/upgrade.js).
+run-name: Tukang issue #${{ github.event.issue.number || github.event.inputs.issue }}
 
 on:
   issues:
@@ -18,6 +22,10 @@ on:
       issue:
         description: "Nombor issue permintaan Asbab"
         required: true
+      pembetulan:
+        description: "Pembetulan yang Amin minta (diisi oleh Asbab bila label tiada)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -67,5 +75,5 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           TUKANG_EJEN: ${{ vars.TUKANG_EJEN }}
           ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue }}
-          FIX_TEXT: ${{ github.event.comment.body }}
+          FIX_TEXT: ${{ github.event.comment.body || github.event.inputs.pembetulan }}
         run: node .github/tukang/run.mjs
