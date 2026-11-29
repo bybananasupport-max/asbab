@@ -341,7 +341,7 @@ class AsbabPlugin : Plugin() {
             try {
                 val a = AiRouter.run(context, role, false, system, prompt, maxTokens, { soFar ->
                     notifyListeners("aiDelta", JSObject().put("id", id).put("text", soFar))
-                }, prefer, parts) { stopped.contains(id) }
+                }, prefer, parts, { stopped.contains(id) }, quick = call.getBoolean("cepat") == true && role == "chat")
                 stopped.remove(id)
                 call.resolve(JSObject().apply {
                     put("text", a.text); put("provider", a.provider); put("label", a.label); put("model", a.model)

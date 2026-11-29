@@ -38,8 +38,8 @@ const api = (...args) => A.api(...args);
 // Second brain through the native router (keys never enter the web UI). weight "heavy" = the Coding role,
 // anything else = the Chat role. Providers, models and fallback order come from Tetapan > Sambungan dan API.
 // Resolves with the text (string, as before); thinkFull() also says which AI answered.
-async function thinkFull({ system, prompt, weight = "light", role, maxTokens, prefer, parts, id }, onText) {
-  return Native.ai({ role: role || (weight === "heavy" ? "coding" : "chat"), system, prompt, maxTokens, prefer, parts, id }, onText);
+async function thinkFull({ system, prompt, weight = "light", role, maxTokens, prefer, parts, id, cepat }, onText) {
+  return Native.ai({ role: role || (weight === "heavy" ? "coding" : "chat"), system, prompt, maxTokens, prefer, parts, id, cepat }, onText);
 }
 async function think(opts, onText) {
   return (await thinkFull(opts, onText)).text;
@@ -454,6 +454,7 @@ function msgEl(m, fresh = false) {
   if (m.stopped) meta.push("dihentikan");
   if (m.fikir) meta.push("fikir dalam");
   if (m.tokens) meta.push(`~${Cost.fmtTok(m.tokens.i + m.tokens.o)} token`);
+  if (m.masa && m.masa.siap) meta.push(`${m.masa.mula ? `mula ${(m.masa.mula / 1000).toFixed(1)}s · ` : ""}siap ${(m.masa.siap / 1000).toFixed(1)}s`);
   const isi = h("div", { class: "isi-msg" });
   paintText(isi, m);
   const el = h("div", { class: `msg ${m.role === "user" ? "user" : "asbab"}${fresh ? (m.role === "user" ? " baru-user" : " baru-asbab") : ""}` },
@@ -880,6 +881,9 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
       }
     }
     if (!skipUser && box) { appendMsg(box, { role: "user", text, files: meta, ts: Date.now() }, true); toBottom(true); }
+    // How long the answer took: until the first words, and until the end (shown under the answer).
+    const sentAt = performance.now();
+    let firstAt = 0;
     const thinking = constellation(false);
     box?.append(thinking);
     const docText = atts.filter((a) => a.kind === "text").map((a) => `--- ${a.name} ---\n${a.text || ""}`).join("\n\n");
@@ -928,10 +932,11 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
         }
         for (let step = 0; !mod.web; step++) {
           started = false;
-          answer = await thinkFull({ ...ctx, role: mod.fikir ? "fikir" : d.role || "chat", maxTokens: mod.fikir ? 4000 : undefined, prefer: plan?.prefer || d.prefer, parts, id: callId }, (t) => {
+          answer = await thinkFull({ ...ctx, role: mod.fikir ? "fikir" : d.role || "chat", maxTokens: mod.fikir ? 4000 : undefined, prefer: plan?.prefer || d.prefer, parts, id: callId, cepat: !mod.fikir }, (t) => {
             partial = t;
             const shown = t.replace(/<<[A-Z]+>>[^\n]*/g, "").split("<<")[0].trim();
             if (!shown) return;
+            if (!firstAt) firstAt = performance.now();
             if (!started) { big.remove(); box?.append(live); started = true; }
             const stay = atBottom();
             live.firstChild.innerHTML = Markdown.toHtml(shown);
@@ -973,7 +978,8 @@ async function sendMessage(roomId, text, { allowAI = false, skipUser = false, at
       big.remove();
       if (!answer.text) { live.remove(); toast("Dihentikan."); return; }
       const note = [plan?.note && !answer.note ? plan.note : "", answer.note || ""].filter(Boolean).join(" ");
-      const fin = await api("chat/finish", { method: "POST", body: { roomId, text: answer.text, provider: answer.provider, fallback: answer.fallback, note, stopped, steps, sources: answer.sources, tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, fikir: usedFikir } });
+      const masa = { mula: firstAt ? Math.round(firstAt - sentAt) : 0, siap: Math.round(performance.now() - sentAt) };
+      const fin = await api("chat/finish", { method: "POST", body: { roomId, text: answer.text, provider: answer.provider, fallback: answer.fallback, note, stopped, steps, sources: answer.sources, tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, fikir: usedFikir, masa } });
       live.remove();
       appendMsg(box, fin.message, true);
       A.boot.usage = fin.usage || A.boot.usage;

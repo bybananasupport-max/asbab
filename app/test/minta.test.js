@@ -225,3 +225,15 @@ describe("parseRequest", async () => {
     expect(Tools.ASBAB_PROMPT).toContain("tak boleh lulus");
   });
 });
+
+describe("answer timing (Phase 7.6)", () => {
+  it("keeps seconds to the first words and to the end on the answer", async () => {
+    const store = Store.createStore(Store.memoryBackend());
+    const a = LocalApi.createLocalApi({ store, version: "0.1.42", clock: () => new Date("2026-11-28T06:00:00Z") });
+    await a("bootstrap");
+    const fin = await a("chat/finish", { method: "POST", body: { roomId: "utama", text: "Hai", provider: "gemini", masa: { mula: 1234.4, siap: 4021 } } });
+    expect(fin.message.masa).toEqual({ mula: 1234, siap: 4021 });
+    const none = await a("chat/finish", { method: "POST", body: { roomId: "utama", text: "Hai", masa: { siap: "x" } } });
+    expect(none.message.masa).toBeUndefined();
+  });
+});

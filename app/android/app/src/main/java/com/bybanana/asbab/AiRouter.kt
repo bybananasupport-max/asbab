@@ -62,9 +62,15 @@ object AiClient {
         throw network(spec, e, timeoutMs)
     }
 
-    fun complete(spec: ProviderSpec, key: String, model: String, system: String, prompt: String, maxTokens: Int, timeoutMs: Int = ANSWER_MS, parts: List<Part> = emptyList()): String =
+    /** quick: Gemini answers with the least thinking (normal chat). See GeminiRetry.quickThinking. */
+    private fun build(spec: ProviderSpec, key: String, model: String, system: String, prompt: String, maxTokens: Int, stream: Boolean, parts: List<Part>, quick: Boolean): HttpCall {
+        val call = spec.generate(key, model, system, prompt, maxTokens, stream, parts)
+        return if (quick && spec is GeminiSpec) GeminiRetry.quick(call, model) else call
+    }
+
+    fun complete(spec: ProviderSpec, key: String, model: String, system: String, prompt: String, maxTokens: Int, timeoutMs: Int = ANSWER_MS, parts: List<Part> = emptyList(), quick: Boolean = false): String =
         guarded(spec, timeoutMs) {
-            val call = spec.generate(key, model, system, prompt, maxTokens, false, parts)
+            val call = build(spec, key, model, system, prompt, maxTokens, false, parts, quick)
             val c = open(call, timeoutMs)
             try {
                 call.body?.let { b -> c.outputStream.use { it.write(b.toByteArray()) } }
@@ -86,12 +92,12 @@ object AiClient {
         lastUsage.set(intArrayOf(if (u[0] >= 0) maxOf(cur[0], u[0]) else cur[0], maxOf(cur[1], u[1])))
     }
 
-    fun stream(spec: ProviderSpec, key: String, model: String, system: String, prompt: String, maxTokens: Int, onText: (String) -> Unit, parts: List<Part> = emptyList(), stopped: () -> Boolean = { false }): String {
+    fun stream(spec: ProviderSpec, key: String, model: String, system: String, prompt: String, maxTokens: Int, onText: (String) -> Unit, parts: List<Part> = emptyList(), stopped: () -> Boolean = { false }, quick: Boolean = false): String {
         val out = StringBuilder()
         lastUsage.set(intArrayOf(0, 0))
         return try {
             guarded(spec, ANSWER_MS) {
-                val call = spec.generate(key, model, system, prompt, maxTokens, true, parts)
+                val call = build(spec, key, model, system, prompt, maxTokens, true, parts, quick)
                 val c = open(call, ANSWER_MS)
                 try {
                     call.body?.let { b -> c.outputStream.use { it.write(b.toByteArray()) } }
@@ -193,6 +199,9 @@ object AiRouter {
     fun hasKey(context: Context, id: String) = SecretStore.has(context, id)
 
     /** Message shown when nothing worked; the own brain answers instead. */
+    // Models that refused the quick thinking settings (asked without them from then on).
+    private val noQuick = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     // Gemini model list, fetched only when a model is busy and a lighter one is needed (kept for 6 hours).
     @Volatile private var geminiModels: Pair<Long, List<String>>? = null
 
@@ -229,7 +238,7 @@ object AiRouter {
     fun run(
         context: Context, role: String, personal: Boolean, system: String, prompt: String, maxTokens: Int,
         onText: ((String) -> Unit)?, prefer: String? = null,
-        parts: List<Part> = emptyList(), stopped: () -> Boolean = { false },
+        parts: List<Part> = emptyList(), stopped: () -> Boolean = { false }, quick: Boolean = false,
     ): Answer {
         val repo = Repo(context)
         val cfg = config(context)
@@ -251,8 +260,15 @@ object AiRouter {
                 val shown = java.util.concurrent.atomic.AtomicBoolean(false)
                 val onShown: ((String) -> Unit)? = onText?.let { f -> { t: String -> if (t.isNotEmpty()) shown.set(true); f(t) } }
                 val r = retrying(spec, key, model, { !shown.get() && !stopped() }) { m ->
-                    if (onShown != null) AiClient.stream(spec, key, m, system, prompt, maxTokens, onShown, parts, stopped)
-                    else AiClient.complete(spec, key, m, system, prompt, maxTokens, parts = parts)
+                    // Quick thinking for normal chat; a model that refuses those settings is asked again without them.
+                    val q = quick && m !in noQuick
+                    fun ask(qq: Boolean) = if (onShown != null) AiClient.stream(spec, key, m, system, prompt, maxTokens, onShown, parts, stopped, qq)
+                        else AiClient.complete(spec, key, m, system, prompt, maxTokens, parts = parts, quick = qq)
+                    try { ask(q) } catch (e: AiFailure) {
+                        if (!q || !GeminiRetry.thinkingRejected(e.error.status, e.error.message + " " + e.error.detail)) throw e
+                        noQuick += m
+                        ask(false)
+                    }
                 }
                 repo.bumpUsage(id)
                 val used = AiClient.lastUsage.get() ?: intArrayOf(0, 0)

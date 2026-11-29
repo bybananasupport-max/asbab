@@ -152,12 +152,13 @@
 
   // Phase 5.1: several providers. The router in Kotlin picks the provider for the role and falls back.
   // Phase 6.2: parts = attachments [{mime, data (base64), name}]; id lets the "Berhenti" button stop it.
-  async function ai({ role = "chat", system, prompt, maxTokens, prefer = "auto", parts, id }, onText) { // role: chat | coding | fikir
+  // cepat (Phase 7.6): normal chat, Gemini thinks as little as the model allows so the first words come sooner.
+  async function ai({ role = "chat", system, prompt, maxTokens, prefer = "auto", parts, id, cepat = false }, onText) { // role: chat | coding | fikir
     if (!Asbab) throw new Error("Otak kedua hanya berfungsi dalam app Android.");
     id = id || Math.random().toString(36).slice(2);
     const sub = await Asbab.addListener("aiDelta", (e) => { if (e.id === id) onText?.(e.text); });
     try {
-      return await Asbab.aiStream({ id, role, system, prompt, maxTokens, prefer, parts: parts && parts.length ? parts : undefined });
+      return await Asbab.aiStream({ id, role, system, prompt, maxTokens, prefer, cepat, parts: parts && parts.length ? parts : undefined });
     } finally {
       sub.remove();
     }

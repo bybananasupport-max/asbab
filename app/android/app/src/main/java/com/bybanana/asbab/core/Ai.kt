@@ -200,6 +200,38 @@ object GeminiRetry {
         throw last ?: IllegalStateException("no model")
     }
 
+    /**
+     * Quick chat (Phase 7.6): the least "thinking" the model allows, so the first words come sooner.
+     * Gemini 3 and newer: thinkingLevel "low". Gemini 2.5 Flash / Flash-Lite: no thinking. 2.5 Pro: the minimum (128).
+     * Older or unknown models: null (the request is left as it is). Mod Fikir dalam never uses this.
+     */
+    fun quickThinking(model: String): JSONObject? {
+        val m = model.removePrefix("models/")
+        val v = versionOf(m)
+        val major = v.getOrElse(0) { 0 }
+        val minor = v.getOrElse(1) { 0 }
+        return when {
+            !m.startsWith("gemini") -> null
+            major >= 3 -> JSONObject().put("thinkingLevel", "low")
+            major == 2 && minor >= 5 && m.contains("flash") -> JSONObject().put("thinkingBudget", 0)
+            major == 2 && minor >= 5 && m.contains("pro") -> JSONObject().put("thinkingBudget", 128)
+            else -> null
+        }
+    }
+
+    /** The same Gemini request with [quickThinking] added to generationConfig (unchanged when null). */
+    fun quick(call: HttpCall, model: String): HttpCall {
+        val t = quickThinking(model) ?: return call
+        val body = JSONObject(call.body ?: return call)
+        val gc = body.optJSONObject("generationConfig") ?: JSONObject()
+        gc.put("thinkingConfig", t)
+        body.put("generationConfig", gc)
+        return call.copy(body = body.toString())
+    }
+
+    /** A 400 that complains about the thinking settings: try again without them. */
+    fun thinkingRejected(status: Int, text: String): Boolean = status == 400 && text.lowercase().contains("thinking")
+
     /** Plain-Malay note for the chat when a lighter model answered. */
     fun note(switches: List<String>, used: String): String =
         if (switches.isEmpty()) "" else "Gemini ${switches.joinToString(", ")}, jadi jawapan ini guna $used."

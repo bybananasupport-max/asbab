@@ -392,6 +392,8 @@
         if (Array.isArray(body.sources) && body.sources.length) extra.sources = body.sources.slice(0, 8).map((x) => ({ title: String(x.title || x.url || "").slice(0, 120), url: /^https?:\/\//.test(x.url || "") ? String(x.url).slice(0, 500) : "" })).filter((x) => x.url);
         if (Number(body.tokensIn) || Number(body.tokensOut)) extra.tokens = { i: Math.max(0, Number(body.tokensIn) || 0), o: Math.max(0, Number(body.tokensOut) || 0) };
         if (body.fikir) extra.fikir = true;
+        // Phase 7.6: seconds until the first words and until the end, to see where a slow answer waits.
+        if (body.masa && Number(body.masa.siap) > 0) extra.masa = { mula: Math.max(0, Math.round(Number(body.masa.mula) || 0)), siap: Math.round(Number(body.masa.siap)) };
         if (Array.isArray(body.steps) && body.steps.length) extra.steps = body.steps.slice(0, Tools.MAX_STEPS).map((x) => ({ label: String(x.label || "").slice(0, 120), ringkas: String(x.ringkas || "").slice(0, 200) }));
         if (intake) extra.intake = { ...intake, status: "menunggu" };
         if (ch.charts.length) extra.charts = ch.charts;

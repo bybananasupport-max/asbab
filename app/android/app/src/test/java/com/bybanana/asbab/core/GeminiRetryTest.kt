@@ -92,4 +92,29 @@ class GeminiRetryTest {
         assertEquals(503, e.status)
         assertEquals(429, GeminiSpec.error(429, """{"error":{"status":"RESOURCE_EXHAUSTED"}}""").status)
     }
+
+    @Test
+    fun quickChatUsesTheLeastThinkingEachModelAllows() {
+        assertEquals("low", GeminiRetry.quickThinking("gemini-3-flash")!!.getString("thinkingLevel"))
+        assertEquals("low", GeminiRetry.quickThinking("models/gemini-3.5-pro")!!.getString("thinkingLevel"))
+        assertEquals(0, GeminiRetry.quickThinking("gemini-2.5-flash")!!.getInt("thinkingBudget"))
+        assertEquals(0, GeminiRetry.quickThinking("gemini-2.5-flash-lite")!!.getInt("thinkingBudget"))
+        assertEquals(128, GeminiRetry.quickThinking("gemini-2.5-pro")!!.getInt("thinkingBudget"))
+        assertEquals(null, GeminiRetry.quickThinking("gemini-2.0-flash"))
+        assertEquals(null, GeminiRetry.quickThinking("gpt-5"))
+    }
+
+    @Test
+    fun quickKeepsTheRestOfTheRequest() {
+        val call = GeminiSpec.generate("k", "gemini-3-flash", "sys", "hai", 500, true)
+        val body = org.json.JSONObject(GeminiRetry.quick(call, "gemini-3-flash").body!!)
+        val gc = body.getJSONObject("generationConfig")
+        assertEquals(500, gc.getInt("maxOutputTokens"))
+        assertEquals("low", gc.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertEquals(call.url, GeminiRetry.quick(call, "gemini-3-flash").url)
+        // Unknown model: unchanged.
+        assertEquals(call, GeminiRetry.quick(call, "gemini-1.5-flash"))
+        assertTrue(GeminiRetry.thinkingRejected(400, "Thinking level is not supported for this model"))
+        assertTrue(!GeminiRetry.thinkingRejected(503, "thinking"))
+    }
 }
