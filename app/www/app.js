@@ -466,6 +466,7 @@ function msgEl(m, fresh = false) {
       ...m.sources.map((x, i) => h("a", { href: "#", "data-url": x.url, title: x.url }, `${i + 1}. ${x.title || x.url.replace(/^https?:\/\//, "").split("/")[0]}`))) : null,
     m.blocks ? h("div", { class: "nota-msg" }, `Susunan Kerja: ${m.blocks.map((b) => Projects.BLOCKS[b] || b).join(", ")}`) : null,
     m.intake && window.ProjectUI ? ProjectUI.intakeCard(m) : null,
+    m.minta && window.Upgrades ? Upgrades.chatCard(m, A.room, fresh) : null,
     m.tangkap ? tangkapCard(m) : null,
     h("div", { class: "meta" }, ...meta.map((x) => h("span", {}, x)), m.ts ? h("span", {}, new Date(m.ts).toLocaleTimeString("ms-MY", { hour: "2-digit", minute: "2-digit" })) : null));
   const acts = [

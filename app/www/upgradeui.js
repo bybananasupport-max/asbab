@@ -532,6 +532,45 @@
     } catch (e) { A.toast(e.message, { ms: 7000 }); }
   }
 
+  /* ---------- Sembang Asbab sendiri: the request the AI arranged, as a card under its answer ---------- */
+  // fresh: the answer just arrived, so the spec is written now. An older message without a request offers a button.
+  function chatCard(m, roomId, fresh) {
+    const box = h("div", { class: "kad-minta-chat" });
+    const p = () => A.boot.projects.find((x) => x.id === m.minta.projectId);
+    const link = (body) => A.api("chat/minta", { method: "POST", body: { roomId, msgId: m.id, ...body } }).then((r) => Object.assign(m, r.message)).catch(() => {});
+    async function show() {
+      const proj = p();
+      if (!proj) return box.replaceChildren(h("p", { class: "kecil" }, "Project tak dijumpai."));
+      const { requests } = await A.api(`minta/${proj.id}`);
+      const r = requests.find((x) => x.id === m.minta.id);
+      if (!r) return box.replaceChildren(h("p", { class: "kecil" }, "Kad permintaan ini dah dipadam."));
+      box.replaceChildren(requestCard(proj, r, () => { show(); refreshBlocks(); }, { duplicate: U.duplicateIds(requests).has(r.id) }));
+    }
+    async function make(btn) {
+      const proj = p();
+      if (!proj) return;
+      if (btn) btn.disabled = true;
+      const who = roleOf("perancang");
+      box.replaceChildren(h("div", { class: "kecil kerja-langsung" }, `Perancang (${who ? Ai.byId(who).label : "otak kedua"}) sedang menulis spesifikasi…`));
+      try {
+        const want = m.minta.permintaan;
+        const ans = await writeSpec(proj, want);
+        const res = await A.api(`minta/${proj.id}`, { method: "POST", body: { text: want, specRaw: ans.text, oleh: ans.provider || who, i: ans.tokensIn || U.estTokens(want), o: ans.tokensOut || U.estTokens(ans.text) } });
+        await link({ id: res.request.id });
+        if (res.duplicate) A.toast("Permintaan yang sama dah ada. Ini kad yang sedia ada.", { ms: 5000 });
+        refreshBlocks();
+        await show();
+      } catch (e) {
+        await link({ ralat: e.message });
+        box.replaceChildren(h("p", { class: "err" }, `Spesifikasi gagal ditulis: ${e.message}`), h("button", { class: "cip", onclick: (ev) => make(ev.target) }, "Cuba lagi"));
+      }
+    }
+    if (m.minta.id) show().catch((e) => box.replaceChildren(h("p", { class: "kecil" }, e.message)));
+    else if (fresh && !m.minta.ralat) setTimeout(() => make(), 50);
+    else box.replaceChildren(h("button", { class: "cip kuat", onclick: (ev) => make(ev.target) }, "Susun sebagai permintaan"));
+    return box;
+  }
+
   window.Upgrades = { keepError, errorLog, installWithBackup, showWhatsNew, startMonitor, newRequest, permintaanBlock, binaanBlock, runAgent, rollBack,
-    skeleton, syncing, cachedBlock, writeSpec, requestCard, startNext };
+    skeleton, syncing, cachedBlock, writeSpec, requestCard, startNext, chatCard };
 })();

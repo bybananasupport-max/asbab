@@ -165,3 +165,63 @@ describe("Tukang requests through the local API", () => {
     expect(gh.repo.deletedBranches).toEqual([]);
   });
 });
+
+describe("Sembang Asbab sendiri: the AI arranges requests and reports status", () => {
+  let store;
+  beforeEach(() => { store = Store.createStore(Store.memoryBackend()); });
+  const clock = () => new Date("2026-11-28T06:00:00Z");
+
+  it("always goes to the second brain, with the request tools and the running requests", async () => {
+    const a = LocalApi.createLocalApi({ store, version: "0.1.42", clock, secrets: async () => ({ gemini: true }) });
+    await a("bootstrap");
+    await a("minta/asbab", { method: "POST", body: { text: "Tukar ucapan Hari Ini", specRaw: spec } });
+    // This text would be saved by the own brain in other chats; here the AI answers it.
+    const d = await a("chat", { method: "POST", body: { roomId: "p-asbab", text: "belanja RM5 nasi lemak" } });
+    expect(d.needAI).toBe(true);
+    expect(d.tools).toBe(true);
+    expect(d.context.system).toContain("<<MINTA>>");
+    expect(d.context.system).toContain('"Tukar ucapan" (Spesifikasi)');
+    expect(d.context.system).not.toContain("<<HANTAR>>");
+    expect((await a("notes")).notes).toHaveLength(0);
+  });
+
+  it("<<MINTA>> in an answer becomes a request card linked to the message", async () => {
+    const a = LocalApi.createLocalApi({ store, version: "0.1.42", clock, secrets: async () => ({ gemini: true }) });
+    await a("bootstrap");
+    const fin = await a("chat/finish", { method: "POST", body: { roomId: "p-asbab", text: 'Baik, aku susun.\n<<MINTA>>{"permintaan":"Tambah butang kongsi dalam Catatan"}', provider: "gemini" } });
+    expect(fin.message.text).toBe("Baik, aku susun.");
+    expect(fin.message.minta).toEqual({ projectId: "asbab", permintaan: "Tambah butang kongsi dalam Catatan" });
+    const { request } = await a("minta/asbab", { method: "POST", body: { text: fin.message.minta.permintaan, specRaw: spec } });
+    expect(request.stage).toBe("spesifikasi"); // nothing runs before Teruskan
+    const linked = await a("chat/minta", { method: "POST", body: { roomId: "p-asbab", msgId: fin.message.id, id: request.id } });
+    expect(linked.message.minta.id).toBe(request.id);
+    // Only Asbab sendiri reads <<MINTA>>; the main chat leaves it alone.
+    const other = await a("chat/finish", { method: "POST", body: { roomId: "utama", text: 'x\n<<MINTA>>{"permintaan":"y"}' } });
+    expect(other.message.minta).toBeUndefined();
+  });
+
+  it("status_permintaan explains each request, including why it is stuck", async () => {
+    const a = LocalApi.createLocalApi({ store, version: "0.1.42", clock, secrets: async () => ({ gemini: true }) });
+    await a("bootstrap");
+    const { request } = await a("minta/asbab", { method: "POST", body: { text: "Tukar ucapan Hari Ini", specRaw: spec } });
+    const list = await store.get("minta:asbab");
+    Object.assign(list[0], { stage: "tersekat", tersekat: { sebab: "Tukang tak bermula dalam 10 minit." }, issue: { number: 18 } });
+    await store.put("minta:asbab", list);
+    const r = await a("alat", { method: "POST", body: { alat: "status_permintaan", args: {} } });
+    expect(r.hasil[0]).toMatchObject({ project: "Asbab sendiri", tajuk: "Tukar ucapan", tahap: "Tersekat", sebabTersekat: expect.stringContaining("10 minit"), issue: 18 });
+    expect(request.id).toBeTruthy();
+  });
+});
+
+describe("parseRequest", async () => {
+  const Tools = (await import("../www/tools.js")).default;
+  it("reads the request line and removes it from the answer", () => {
+    expect(Tools.parseRequest('Ok\n<<MINTA>>{"permintaan":"Tukar warna"}')).toEqual({ minta: { permintaan: "Tukar warna" }, text: "Ok" });
+    expect(Tools.parseRequest("<<MINTA>>{rosak}").minta).toBeNull();
+    expect(Tools.parseRequest("tiada").minta).toBeNull();
+  });
+  it("tools are only for data not in the context", () => {
+    expect(Tools.TOOL_PROMPT).toContain("HANYA bila");
+    expect(Tools.ASBAB_PROMPT).toContain("tak boleh lulus");
+  });
+});

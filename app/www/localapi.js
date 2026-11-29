@@ -283,7 +283,8 @@
         }
 
         // Own brain first: no AI (not for attachments: only the second brain can look at them).
-        const local = text && !files.length ? await localBrain(text, { settings: s, room }) : null;
+        // Asbab sendiri (Phase 7.6): its Sembang is always answered by the second brain, which arranges requests.
+        const local = text && !files.length && room.project !== ASBAB_ID ? await localBrain(text, { settings: s, room }) : null;
         if (local) {
           if (local.saved) changed();
           // Spending limits (Phase 6.1): a gentle warning under the reply.
@@ -316,8 +317,12 @@
           history: (await messages(roomId)).slice(0, -1), project,
         });
         // Phase 7.3: the main chat (and other non-project chats) may read all of Asbab with read-only tools.
-        const tools = !project;
-        if (tools) context.system += `\n\n${Tools.TOOL_PROMPT}\nProject yang ada: ${(await projects()).filter((x) => !x.archived).map((x) => `${x.name} (${x.type})`).join(", ") || "tiada"}.`;
+        const tools = !project || !!project.special;
+        if (project && project.special) {
+          const reqs = await get(`minta:${project.id}`, []);
+          const live = reqs.filter((r) => !Upgrade.DONE.includes(r.stage));
+          context.system += `\n\n${Tools.ASBAB_PROMPT}\nVersi Asbab dipasang: ${version}. Permintaan berjalan sekarang: ${live.length ? live.map((r) => `"${r.title}" (${Upgrade.STAGE_NAMES[r.stage] || r.stage})`).join(", ") : "tiada"}.`;
+        } else if (tools) context.system += `\n\n${Tools.TOOL_PROMPT}\nProject yang ada: ${(await projects()).filter((x) => !x.archived).map((x) => `${x.name} (${x.type})`).join(", ") || "tiada"}.`;
         // Phase 7.1: project chats know their blocks; Belajar chats read tasks; subject chats are in Mod Belajar.
         if (project) {
           const k = await kerja(project.id);
@@ -371,6 +376,9 @@
         raw = ch.text;
         const ho = room && !room.project ? Tools.parseHandoff(raw, (await projects()).filter((x) => !x.archived)) : { handoff: null, text: raw };
         raw = ho.text;
+        // Asbab sendiri: "arrange this as a request" (the spec and the card come next; nothing runs yet).
+        const mr = proj && proj.special ? Tools.parseRequest(raw) : { minta: null, text: raw };
+        raw = mr.text;
         const { reply, notes: found } = SecondBrain.parseAnswer(raw, now().date);
         const saved = found.length ? await addNotes(found, "asbab") : [];
         if (saved.length) changed();
@@ -388,8 +396,20 @@
         if (intake) extra.intake = { ...intake, status: "menunggu" };
         if (ch.charts.length) extra.charts = ch.charts;
         if (ho.handoff) extra.handoff = ho.handoff;
+        if (mr.minta) extra.minta = { projectId: proj.id, permintaan: mr.minta.permintaan };
         const message = await addMessage(roomId, { role: "asbab", text: reply, ai: true, provider, fallback: !!body.fallback, saved: saved.length, savedIds: saved.map((n) => n.id), links: linksFor(saved), ...extra });
         return { message, saved, usage: await usageToday() };
+      }
+
+      // The request card under an answer in Asbab sendiri: which request it became (or why it could not).
+      if (a === "chat" && b === "minta" && method === "POST") {
+        const list = await get(`msgs:${body.roomId}`, []);
+        const m = list.find((x) => x.id === body.msgId);
+        if (!m || !m.minta) throw new ApiError("Mesej tak dijumpai.", 404);
+        if (body.id) { m.minta.id = String(body.id); delete m.minta.ralat; }
+        if (body.ralat) m.minta.ralat = String(body.ralat).slice(0, 300);
+        await put(`msgs:${body.roomId}`, list);
+        return { message: m };
       }
 
       // When every provider failed: the own brain answers and says why, in plain Malay.
@@ -504,14 +524,42 @@
           return { hasil: r, ringkas: r.ok ? `hidup, ${r.ms} ms${r.pautanRosak?.length ? `, ${r.pautanRosak.length} pautan rosak` : ""}` : `tak dapat dicapai` };
         }
         if (name === "status_permintaan") {
+          // Asks GitHub first about requests that are moving (same check as the Kerja screen), then reports.
+          const github = (await keys0()).github;
           const out = [];
-          for (const x of plist) for (const r of await get(`minta:${x.id}`, [])) out.push({ project: x.name, tajuk: r.title, tahap: r.stage, risiko: r.risk });
+          for (const x of plist) {
+            if (github && x.type === "kod") {
+              for (const r of await get(`minta:${x.id}`, [])) {
+                if (["bekerja", "dibina", "gagal"].includes(r.stage) && !(r.stage === "bekerja" && r.agent === "asbab")) await route("POST", ["minta", x.id, r.id, "semak"], {}).catch(() => null);
+              }
+            }
+            const reqs = await get(`minta:${x.id}`, []);
+            const dups = Upgrade.duplicateIds(reqs);
+            for (const r of reqs.slice(0, 12)) out.push({
+              project: x.name, tajuk: r.title, tahap: Upgrade.STAGE_NAMES[r.stage] || r.stage, risiko: r.risk,
+              ...(r.startedAt ? { dimulakan: new Date(r.startedAt).toISOString() } : {}),
+              ...(r.tersekat ? { sebabTersekat: r.tersekat.sebab } : {}),
+              ...(r.issue ? { issue: r.issue.number } : {}), ...(r.pr ? { pullRequest: r.pr.number } : {}),
+              ...(r.tukangRun ? { runTukang: `${r.tukangRun.status}${r.tukangRun.conclusion ? ` (${r.tukangRun.conclusion})` : ""}` } : {}),
+              ...(r.build ? { binaan: `${r.build.status}${r.build.conclusion ? ` (${r.build.conclusion})` : ""}` } : {}),
+              ...(r.apk ? { apkUjian: r.apk.version } : {}),
+              ...(r.semakan ? { penyemak: r.semakan.lulus ? "setuju" : `jumpa isu: ${r.semakan.isu.join("; ")}` } : {}),
+              ...(dups.has(r.id) ? { berganda: true } : {}),
+              ...(r.batal ? { dibatalkan: new Date(r.batal.at).toISOString() } : {}),
+            });
+          }
           return { hasil: out.slice(0, 20), ringkas: `${out.length} permintaan` };
         }
         if (name === "status_binaan") {
           if (!(await keys0()).github) return { hasil: { ralat: "Token GitHub belum disimpan." }, ringkas: "tiada token" };
-          const rel = await git.releases("bybananasupport-max/asbab").catch(() => []);
-          return { hasil: { versiDipasang: version, versi: rel.slice(0, 6).map((x) => ({ tag: x.tag_name, ujian: x.prerelease, tarikh: x.created_at })) }, ringkas: `versi ${version}` };
+          const rp = "bybananasupport-max/asbab";
+          const rel = await git.releases(rp).catch(() => []);
+          const runs = await git.runs(rp).catch(() => []);
+          return { hasil: {
+            versiDipasang: version,
+            versi: rel.slice(0, 6).map((x) => ({ tag: x.tag_name, ujian: x.prerelease, tarikh: x.created_at })),
+            binaanTerkini: runs.slice(0, 6).map((x) => ({ nama: x.name, tajuk: x.display_title, branch: x.head_branch, status: x.status, keputusan: x.conclusion, masa: x.created_at })),
+          }, ringkas: `versi ${version}` };
         }
         if (name === "cari_catatan") {
           const q = String(args.q || "").toLowerCase();

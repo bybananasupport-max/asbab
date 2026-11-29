@@ -156,8 +156,8 @@
     await A.renderChat(view, `p-${p.id}`, {
       embedded: true, into: chatBox,
       onSend: async (text) => {
-        // Asbab sendiri (Phase 7.2): a change request becomes a spec first (nothing runs before Teruskan).
-        if (p.special && Views.CHANGE.test(text)) { Upgrades.newRequest(p, { text }); return true; }
+        // Asbab sendiri (Phase 7.6): the AI in Sembang answers and arranges requests itself (<<MINTA>> card).
+        if (p.special) return false;
         // Other code projects (Phase 5 flow): a change request becomes a proposal, nothing changes before Amin approves.
         if (p.type !== "kod" || !Views.CHANGE.test(text)) return false;
         setSeg("kerja");
